@@ -42,6 +42,8 @@ python -m experiments.report_serdes_seven "$out" implementation_results/20261128
 
 ## 전이 탐색과 제약 BO의 비교
 
+[seed 31–35와 독립 RC/RLC 16채널의 결과](../20261129_serdes_response_transfer/README.md)
+
 `response_transfer`는 채널별 마진과 오버슈트를 모델링하고, 소스 회로에서 학습한 사이징 응답이 타깃 교차검증 오차를 줄이는 지표에만 가중치를 준다. `response_search`는 같은 탐색과 검증 절차를 타깃 관측만으로 수행한다. 두 방법 모두 짧은 측정 12·15·18번째 직후 긴 검증을 한 번씩 수행하고, 검증 결과가 도착하면 다음 후보의 예상 마진을 보정한다. BO와 같은 공통 초기점 8개와 `18 × 4 + 3 × 8 = 96`회 타깃 개발 예산이다. 소스 전이 방법의 보관된 200회 측정은 별도로 기록한다.
 
 기존 결과를 보관한 폴더와 다른 출력 경로를 사용한다.

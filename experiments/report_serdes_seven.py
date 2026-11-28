@@ -48,7 +48,8 @@ def audit(data, protocol, locks):
             np.testing.assert_allclose(result["training_tx_pj_link"],
                                        sum(3 * p["bits"] * p["energy"] for p in probes[:len(codes)]),
                                        rtol=0, atol=1e-12)
-    if [(s["seed"], s["arm"]) for s in data["per_seed"]] != [(s, a) for s in SEEDS for a in ARMS]:
+    seeds, arms = protocol["seeds"], protocol["arms"]
+    if [(s["seed"], s["arm"]) for s in data["per_seed"]] != [(s, a) for s in seeds for a in arms]:
         raise ValueError("Missing paired search seed/method")
     source = protocol["source"]
     if len(set(source["indices"])) != len(source["indices"]) or (

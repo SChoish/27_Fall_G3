@@ -1,0 +1,40 @@
+{
+  "claim_id": "G3_3LANE_SERDES_RESPONSE_TRANSFER_96",
+  "mathematics": {
+    "assertion_tested": "Compare constrained BO, response search, and response transfer at a matched 96-transient design budget, testing whether the frozen TXs meet all sampled quality constraints and reduce the paired TX payload pJ/bit.",
+    "coefficient_domain": "ngspice-44.2 floating-point PTM 45 nm model with 108 MOS, capacitively coupled synthetic RC/RLC channels and behavioral RX",
+    "conventions": "The methods share eight initial TX designs per seed and the same four development channels. All methods spend 18 short-design measurements across four conditions and three long validations across eight conditions. The response methods validate after designs 12, 15, and 18 and share the same historical development-derived margin reserve. The response transfer additionally reads the measured two-lane archive. The common quadratic RX phase rule observes 64 bits at each of codes 16, 32, and 48. Frozen designs are tested on four independent 512-bit payloads per channel. Every lane and payload must meet aperture margin >= 0.08 V/VDD, zero center errors, and overshoot <= 0.20 VDD. TX energy is the supply energy per transmitted lane-bit.",
+    "inputs": [
+      "Remote implementation commit 4aa61b04331ed83ef276a0c77dcb1dd4f741ee00",
+      "Pinned prior development bank and its four previously selected channels",
+      "One fixed 50-of-115 selection from the recorded two-lane archive for response transfer"
+    ],
+    "bounds": {
+      "search_seeds": 5,
+      "methods": 3,
+      "target_development_transients_per_seed_method": 96,
+      "two_lane_source_transients_for_transfer": 200,
+      "independent_RC_channels": 8,
+      "independent_RLC_channels": 8,
+      "training_bits_per_lane": 192,
+      "payload_bits_per_validation_packet": 512
+    },
+    "non_claims": [
+      "The response versus BO contrast combines the response model and early use of the long validation measurements.",
+      "Results concern the tested synthetic channel suite and PTM model.",
+      "No physical energy for the RX circuit, monitor, or calibration logic is modeled."
+    ]
+  },
+  "software": [
+    {"name": "CPython", "version": "3.10.18"},
+    {"name": "ngspice", "version": "44.2"},
+    {"name": "NumPy", "version": "2.2.6"},
+    {"name": "SciPy", "version": "1.15.3"},
+    {"name": "PyTorch", "version": "2.7.1+cu126"}
+  ],
+  "randomness": {
+    "used": true,
+    "generator": "NumPy default_rng and SeedSequence",
+    "seed": "search 31, 32, 33, 34, 35; source selection 49050; development channels 49101; independent validation 49118"
+  }
+}
