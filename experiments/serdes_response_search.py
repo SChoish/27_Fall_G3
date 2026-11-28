@@ -4,11 +4,12 @@ import numpy as np
 from scipy.spatial.distance import cdist
 from scipy.special import log_ndtr, ndtr
 
-from experiments.constrained_search import Surrogate
+from experiments.constrained_search import ConstrainedSearch, Surrogate
 from experiments.serdes_phase_measure import MARGIN_MIN, OVERSHOOT_MAX
 
 
 ARMS = ("response_search", "response_transfer")
+ENERGY_TRANSFER_ARM = "energy_transfer_bo"
 VALIDATE_AFTER = (12, 15, 18)
 
 
@@ -67,6 +68,28 @@ def transfer_weights(x, y, source, radius):
     change = transfer_pred - target_pred
     penalty = .15 * np.square(error).sum(axis=0) + 1e-8
     return np.clip((error * change).sum(axis=0) / (np.square(change).sum(axis=0) + penalty), 0, 1)
+
+
+class EnergyTransferBO(ConstrainedSearch):
+    """Use a source prior only for the predicted mean of target log energy."""
+
+    def __init__(self, dimension, constraint_count, seed, source):
+        super().__init__(dimension, constraint_count, seed)
+        if source is None:
+            raise ValueError("Energy transfer requires a source energy model")
+        self.source = source
+        self.source_energy_weight = 0.
+
+    def predict(self, x, y, candidates):
+        mean, std = super().predict(x, y, candidates)
+        energy = y[:, :1]
+        prior = self.source.predict(x, 1)
+        self.source_energy_weight = float(transfer_weights(x, energy, prior, self.radius)[0])
+        if self.source_energy_weight > 0:
+            residual, _ = Surrogate(x, energy - prior, self.radius).predict(candidates)
+            transferred = residual[:, 0] + self.source.predict(candidates, 1)[:, 0]
+            mean[:, 0] += self.source_energy_weight * (transferred - mean[:, 0])
+        return mean, std
 
 
 def validation_adjustment(trace, checks, width):

@@ -122,11 +122,14 @@ class ConstrainedSearch:
 
         x = history[valid]
         y = np.asarray([self.results[i] for i in valid])
-        model = Surrogate(x,self.model_targets(y),self.radius)
-        mean, std = model.predict(candidates)
+        mean, std = self.predict(x,y,candidates)
         score = self.acquisition(mean,std,best)
         self.pending = candidates[np.argmax(score)].copy()
         return self.pending.copy()
+
+    def predict(self, x, y, candidates):
+        model = Surrogate(x,self.model_targets(y),self.radius)
+        return model.predict(candidates)
 
     def model_targets(self, y):
         return y

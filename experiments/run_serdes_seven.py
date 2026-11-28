@@ -22,7 +22,7 @@ from experiments.serdes_phase_search import (
     ARMS, INITIAL_COUNT, TRANSFER, Search, SourceModels, labels, source_panel,
 )
 from experiments.serdes_response_search import (
-    ARMS as RESPONSE_ARMS, VALIDATE_AFTER, ResponseSearch, SourceResponse,
+    ARMS as RESPONSE_ARMS, ENERGY_TRANSFER_ARM, VALIDATE_AFTER, ResponseSearch, SourceResponse,
 )
 
 
@@ -33,8 +33,9 @@ SHORTLIST = 3
 SEEDS = (21, 22, 23)
 HOLDOUT_SEED = 49108
 HOLDOUT_CHANNELS = 16
-METHODS = (*ARMS, *RESPONSE_ARMS)
-SOURCE_CALLS = {name: 200 if name in (*TRANSFER, "response_transfer") else 0 for name in METHODS}
+METHODS = (*ARMS, *RESPONSE_ARMS, ENERGY_TRANSFER_ARM)
+SOURCE_CALLS = {name: 200 if name in (*TRANSFER, "response_transfer", ENERGY_TRANSFER_ARM)
+                else 0 for name in METHODS}
 SEARCH_BUDGET = 72
 CHECK_BUDGET = 24
 
@@ -128,7 +129,7 @@ def slack_rank(row):
     return max(target[1:]) if target is not None else np.inf
 
 
-def run_arm(folder, seed, arm, meter, models, source_response=None):
+def run_arm(folder, seed, arm, meter, models, source_response=None, energy_source=None):
     path = folder / f"{seed}-{arm}.json"
     if path.exists():
         return read(path)
@@ -137,7 +138,7 @@ def run_arm(folder, seed, arm, meter, models, source_response=None):
         raise ValueError("Unexpected common initial design count")
     response_search = arm in RESPONSE_ARMS
     optimizer = (ResponseSearch(seed, source_response if arm == "response_transfer" else None)
-                 if response_search else Search(arm, seed, models))
+                 if response_search else Search(arm, seed, models, energy_source))
     trace = []
     checks = []
     for step in range(SEARCH_STEPS):
@@ -284,17 +285,24 @@ def execute(args):
     )
     if any(arm in RESPONSE_ARMS for arm in arms):
         proto["dev"]["response_validation_after_search_designs"] = list(VALIDATE_AFTER)
+    if ENERGY_TRANSFER_ARM in arms:
+        proto["energy_transfer"] = dict(source_labels=["log_tx_pj_bit"],
+                                        adjusted_prediction="log_energy_mean",
+                                        weighting="target_three_fold_predictions")
     out = args.output
     freeze(out / "protocol.json", proto)
     models = SourceModels(x_source, y_source) if set(TRANSFER).intersection(arms) else None
     source_response = (SourceResponse(d.NAMES, d.NAMES, x_source, y_source)
                        if "response_transfer" in arms else None)
+    energy_source = (SourceResponse(d.NAMES, d.NAMES, x_source, y_source[:, :1])
+                     if ENERGY_TRANSFER_ARM in arms else None)
     jobs = [(seed, arm) for seed in seeds for arm in arms]
     with ThreadPoolExecutor(max_workers=args.workers) as spice:
         dev_meter = Development(out / "dev", dev["dev_seed"], channels, spice)
         with ThreadPoolExecutor(max_workers=len(jobs)) as search:
             runs = list(search.map(
-                lambda job: run_arm(out / "runs", *job, dev_meter, models, source_response), jobs))
+                lambda job: run_arm(out / "runs", *job, dev_meter, models, source_response,
+                                    energy_source), jobs))
     for seed in seeds:
         for run in (r for r in runs if r["seed"] == seed):
             if [r["design"] for r in run["trace"][:INITIAL_COUNT]] != [x.tolist() for x in init(seed)]:
@@ -324,7 +332,7 @@ def execute(args):
                    physical_holdout_transients=len(episodes) * 7,
                    source_archive_transients=200 if uses_source else 0, holdout_channels=HOLDOUT_CHANNELS,
                    selection_policy=PRIMARY_RX, holdout_rows=episodes)
-    if any(arm in RESPONSE_ARMS for arm in arms):
+    if any(arm in (*RESPONSE_ARMS, ENERGY_TRANSFER_ARM) for arm in arms):
         summary["paired_vs_constrained_search"] = paired_vs_bo(summary["per_seed"])
     d.write_json(out / "summary.json", summary)
     print(json.dumps(summary["methods"], indent=2), flush=True)

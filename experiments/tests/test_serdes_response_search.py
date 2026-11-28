@@ -4,11 +4,13 @@ from unittest import TestCase
 
 import numpy as np
 
+from experiments.constrained_search import ConstrainedSearch
 from experiments.run_serdes_seven import run_arm
 from experiments.serdes_phase_measure import d
 from experiments.serdes_phase_search import labels
 from experiments.serdes_response_search import (
-    VALIDATE_AFTER, SourceResponse, responses, transfer_weights, validation_adjustment,
+    ENERGY_TRANSFER_ARM, VALIDATE_AFTER, EnergyTransferBO, SourceResponse, responses,
+    transfer_weights, validation_adjustment,
 )
 
 
@@ -81,3 +83,41 @@ class ResponseSearchTests(TestCase):
                 self.assertEqual(run["decisions"][4]["validation_observations"], 1)
                 self.assertEqual(run["decisions"][7]["validation_observations"], 2)
                 self.assertTrue(run["selected"]["measurement"]["feasible"])
+
+    def test_energy_transfer_changes_only_energy_mean(self):
+        rng = np.random.default_rng(7)
+        x = rng.uniform(size=(18, 2))
+        candidates = rng.uniform(size=(20, 2))
+        source_x = rng.uniform(size=(100, 2))
+        source_y = np.sin(9 * source_x[:, :1])
+        source = SourceResponse(("a", "b"), ("a", "b"), source_x, source_y)
+        target = np.c_[np.sin(9 * x[:, 0]), x[:, 1] - .6, .2 - x[:, 0]]
+        base = ConstrainedSearch(2, 2, 11)
+        new = EnergyTransferBO(2, 2, 11, source)
+        mean, std = base.predict(x, target, candidates)
+        changed, unchanged_std = new.predict(x, target, candidates)
+        self.assertGreater(new.source_energy_weight, 0.)
+        self.assertFalse(np.allclose(mean[:, 0], changed[:, 0]))
+        np.testing.assert_array_equal(mean[:, 1:], changed[:, 1:])
+        np.testing.assert_array_equal(std, unchanged_std)
+        # Before a feasible incumbent exists, the inherited acquisition only uses quality.
+        np.testing.assert_array_equal(base.acquisition(mean, std, [0., 1., 1.]),
+                                      new.acquisition(changed, unchanged_std, [0., 1., 1.]))
+
+    def test_energy_transfer_matches_bo_schedule(self):
+        rng = np.random.default_rng(4)
+        x = rng.uniform(size=(50, len(d.NAMES)))
+        y = np.array([SyntheticMeter().evaluate("search", d.decode(p))["labels"][:1] for p in x])
+        source = SourceResponse(d.NAMES, d.NAMES, x, y)
+        with tempfile.TemporaryDirectory() as tmp:
+            traces = []
+            for arm in ("constrained_search", ENERGY_TRANSFER_ARM):
+                meter = SyntheticMeter()
+                run = run_arm(Path(tmp), 31, arm, meter, None, energy_source=source)
+                self.assertEqual(meter.stages, ["search"] * 18 + ["validation"] * 3)
+                self.assertEqual(run["target_calls"], {"search": 72, "validation": 24})
+                self.assertEqual(run["source_calls"], 200 if arm == ENERGY_TRANSFER_ARM else 0)
+                traces.append(run["trace"][:8])
+            self.assertEqual(*traces)
+            self.assertTrue(all(0 <= row["source_energy_weight"] <= 1
+                                for row in run["decisions"]))

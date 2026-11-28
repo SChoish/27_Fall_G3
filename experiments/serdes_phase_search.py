@@ -1,4 +1,4 @@
-"""Seven budget-matched optimizers for the shared six-coordinate SerDes TX."""
+"""Budget-matched optimizers for the shared six-coordinate SerDes TX."""
 import json
 
 import numpy as np
@@ -13,6 +13,7 @@ from experiments.serdes_baselines.published_dnnopt import mlp, select_dnnopt
 from experiments.serdes_baselines.published_kato import NeuralGP, select_kato
 from experiments.serdes_baselines.published_scbo import select_scbo
 from experiments.serdes_phase_measure import MARGIN_MIN, OVERSHOOT_MAX, d
+from experiments.serdes_response_search import ENERGY_TRANSFER_ARM, EnergyTransferBO
 
 
 ARMS = ("constrained_search", "scbo", "dnnopt", "kato", "mlp200",
@@ -94,9 +95,13 @@ class SourceModels:
 
 
 class Search:
-    def __init__(self, arm, seed, models):
+    def __init__(self, arm, seed, models, energy_source=None):
         self.arm, self.seed, self.models = arm, seed, models
-        self.bo = ConstrainedSearch(len(d.NAMES), 2, seed) if arm == ARMS[0] else None
+        self.bo = None
+        if arm == ARMS[0]:
+            self.bo = ConstrainedSearch(len(d.NAMES), 2, seed)
+        elif arm == ENERGY_TRANSFER_ARM:
+            self.bo = EnergyTransferBO(len(d.NAMES), 2, seed, energy_source)
         self.points, self.values, self.decisions = [], [], []
 
     def ask(self):
@@ -105,6 +110,8 @@ class Search:
         x, y = np.asarray(self.points), np.asarray(self.values)
         if self.bo is not None:
             proposal, decision = self.bo.ask(), {"radius": self.bo.radius}
+            if self.arm == ENERGY_TRANSFER_ARM:
+                decision["source_energy_weight"] = self.bo.source_energy_weight
         elif self.arm == "scbo":
             proposal, decision = select_scbo(x, y, rng, self.decisions, initial_count=INITIAL_COUNT)
         elif self.arm == "dnnopt":
