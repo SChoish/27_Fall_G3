@@ -18,12 +18,20 @@ SOURCE = ROOT/'implementation_results/20261125_robust_ablation/d2d'
 
 def load_archive(cases, binary):
     protocol = json.loads((SOURCE/'protocol.json').read_text())
-    expected = [asdict(c) for c in cases]
-    if protocol['development'] != expected or protocol['binary_sha256'] != file_hash(binary):
-        raise ValueError('Archive development suite or ngspice differs')
+    if protocol['binary_sha256'] != file_hash(binary):
+        raise ValueError('Archive ngspice differs')
     for name, digest in protocol['source_sha256'].items():
         if name.startswith(('d2d_sizing/circuit', 'd2d_coupled_calibration/')) and file_hash(ROOT/name) != digest:
             raise ValueError(f'Archive circuit/model mismatch: {name}')
+    return archive_records(cases)
+
+
+def archive_records(cases):
+    """Read archived measurements for transfer to a different simulator or circuit."""
+    protocol = json.loads((SOURCE/'protocol.json').read_text())
+    expected = [asdict(c) for c in cases]
+    if protocol['development'] != expected:
+        raise ValueError('Archive development suite differs')
     unique = {}
     inputs = {}
     for seed in (0,1,2):

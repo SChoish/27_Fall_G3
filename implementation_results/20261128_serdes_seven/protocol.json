@@ -1,0 +1,43 @@
+{
+  "claim_id": "G3_3LANE_SERDES_SEVEN_96",
+  "mathematics": {
+    "assertion_tested": "Under a common causal three-probe RX phase rule, compare the seven optimizers on whether a locked six-variable TX design meets every sampled channel quality constraint and on the locked design's TX payload pJ/bit.",
+    "coefficient_domain": "ngspice-44.2 floating-point PTM 45 nm model with 108 MOS, capacitively coupled synthetic RC/RLC channels and behavioral RX",
+    "conventions": "Nominate from 18 sizing candidates with 4 short payload cases per candidate, then lock the cheapest all-pass design among 3 candidates each checked on 8 longer cases. In development each transient contains three 64-bit training frames and one disjoint scoring frame, separated by eight alternating guard bits. A three-point quadratic fit uses only per-lane margins observed at shared phase codes 16, 32 and 48. In each holdout channel, measure the three probes and four independent 512-bit scoring packets as separate transients. The three lanes and all four packets must satisfy aperture margin >= 0.08 V/VDD, no center bit errors and overshoot <= 0.20 VDD. TX energy is VDD supply energy averaged per transmitted lane-bit; each phase policy's training TX energy is reported in pJ for the three lanes separately.",
+    "inputs": [
+      "Pinned 3-lane SerDes at 84f269236578beeac03aeb1b9dbfdc7bd6856a6e",
+      "Pinned BO calibration-development bank and its four pre-existing margin-stratified channels",
+      "A common fixed 50-of-115 selection from the recorded 2-lane archive for all four transfer arms"
+    ],
+    "bounds": {
+      "search_seeds": 3,
+      "methods": 7,
+      "target_transients_per_seed_method": 96,
+      "search_transients_per_seed_method": 72,
+      "development_validation_transients_per_seed_method": 24,
+      "source_transients_for_each_transfer_method": 200,
+      "holdout_channels": 16,
+      "holdout_RC": 8,
+      "holdout_RLC": 8,
+      "training_bits_per_lane": 192
+    },
+    "non_claims": [
+      "Quality is finite packet-level qualification on the synthetic channel suite with a shared RX phase.",
+      "The model does not measure clock, RX front end, calibration logic, or margin-monitor circuit energy.",
+      "The pre-existing archive was collected under its recorded simulator and circuit provenance; the study reuses it as source-domain data.",
+      "The first comparison freezes RX before selecting TXs. Any cost-aware TX reselection needs a development-only selection rule and a distinct holdout."
+    ]
+  },
+  "software": [
+    {"name": "CPython", "version": "3.10.18"},
+    {"name": "ngspice", "version": "44.2"},
+    {"name": "NumPy", "version": "2.2.6"},
+    {"name": "SciPy", "version": "1.15.3"},
+    {"name": "PyTorch", "version": "2.7.1+cu126"}
+  ],
+  "randomness": {
+    "used": true,
+    "generator": "NumPy default_rng and SeedSequence, torch float64 networks with locally seeded weights and samples",
+    "seed": "search 21, 22, 23; source selection and fitting 49050; development channels 49101; new holdout 49108"
+  }
+}
