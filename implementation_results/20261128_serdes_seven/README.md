@@ -39,3 +39,21 @@ python -m experiments.report_serdes_seven "$out" implementation_results/20261128
 ```
 
 실행 폴더의 `protocol.json`은 입력 해시와 측정 정의를, `runs/`는 21개 탐색 기록을, `locked.json`은 독립 시험 전 동결된 설계를 보존한다. `dev/`와 `holdout/`에 저장된 측정은 같은 프로토콜로 재개할 때 재사용한다. `summary.json`은 독립 패킷별 곡선, 보정 코드, 통과 여부, 에너지 및 회계를 담는다. 보고서 생성 시 원자료에서 품질 통과와 훈련 에너지를 다시 계산한다.
+
+## 전이 탐색과 제약 BO의 비교
+
+`response_transfer`는 채널별 마진과 오버슈트를 모델링하고, 소스 회로에서 학습한 사이징 응답이 타깃 교차검증 오차를 줄이는 지표에만 가중치를 준다. `response_search`는 같은 탐색과 검증 절차를 타깃 관측만으로 수행한다. 두 방법 모두 짧은 측정 12·15·18번째 직후 긴 검증을 한 번씩 수행하고, 검증 결과가 도착하면 다음 후보의 예상 마진을 보정한다. BO와 같은 공통 초기점 8개와 `18 × 4 + 3 × 8 = 96`회 타깃 개발 예산이다. 소스 전이 방법의 보관된 200회 측정은 별도로 기록한다.
+
+기존 결과를 보관한 폴더와 다른 출력 경로를 사용한다.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+python -m experiments.run_serdes_seven \
+  --methods constrained_search response_search response_transfer \
+  --seeds 31 32 33 34 35 --holdout-seed 49118 \
+  --output campaigns/serdes_response_transfer --workers 12
+```
+
+`summary.json`의 `paired_vs_constrained_search`에는 같은 탐색 seed에서 개발·독립 검증을 모두 통과했는지와, 두 설계가 모두 통과했을 때의 독립 채널 평균 TX pJ/bit 차이가 기록된다. 음의 차이가 에너지 개선이다.
+
+이 실행은 기존 2레인 기록을 3레인 타깃으로 전이한다. 새 PDK나 TX 토폴로지의 타깃 벤치에서는 같은 최적화기를 재사용하고, 물리적으로 대응하는 사이징 변수에 공통 역할 이름을 지정한다. 추가된 변수의 효과는 타깃 측정으로 학습한다. 새 PDK 모델과 확장 TX의 측정 하네스는 별도로 연결해야 한다.

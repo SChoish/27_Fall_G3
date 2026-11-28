@@ -21,6 +21,9 @@ from experiments.serdes_phase_measure import (
 from experiments.serdes_phase_search import (
     ARMS, INITIAL_COUNT, TRANSFER, Search, SourceModels, labels, source_panel,
 )
+from experiments.serdes_response_search import (
+    ARMS as RESPONSE_ARMS, VALIDATE_AFTER, ResponseSearch, SourceResponse,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +33,8 @@ SHORTLIST = 3
 SEEDS = (21, 22, 23)
 HOLDOUT_SEED = 49108
 HOLDOUT_CHANNELS = 16
-SOURCE_CALLS = {name: 200 if name in TRANSFER else 0 for name in ARMS}
+METHODS = (*ARMS, *RESPONSE_ARMS)
+SOURCE_CALLS = {name: 200 if name in (*TRANSFER, "response_transfer") else 0 for name in METHODS}
 SEARCH_BUDGET = 72
 CHECK_BUDGET = 24
 
@@ -124,31 +128,41 @@ def slack_rank(row):
     return max(target[1:]) if target is not None else np.inf
 
 
-def run_arm(folder, seed, arm, meter, models):
+def run_arm(folder, seed, arm, meter, models, source_response=None):
     path = folder / f"{seed}-{arm}.json"
     if path.exists():
         return read(path)
     start = init(seed)
     if len(start) != INITIAL_COUNT:
         raise ValueError("Unexpected common initial design count")
-    optimizer = Search(arm, seed, models)
+    response_search = arm in RESPONSE_ARMS
+    optimizer = (ResponseSearch(seed, source_response if arm == "response_transfer" else None)
+                 if response_search else Search(arm, seed, models))
     trace = []
+    checks = []
     for step in range(SEARCH_STEPS):
         if step < INITIAL_COUNT:
             design = start[step].tolist()
             point = np.clip(d.encode(design), 0, 1)
         else:
-            point = optimizer.ask()
+            point = optimizer.ask(trace, checks) if response_search else optimizer.ask()
             design = d.decode(point).tolist()
         measured = meter.evaluate("search", design)
-        optimizer.observe(point, measured["labels"])
         trace.append(dict(design=design, point=point.tolist(), measurement=measured))
+        if response_search:
+            if len(trace) in VALIDATE_AFTER:
+                candidate = optimizer.validate(trace, checks)
+                validation = meter.evaluate("validation", candidate)
+                checks.append(dict(design=candidate, measurement=validation, after_search=step + 1))
+        else:
+            optimizer.observe(point, measured["labels"])
 
-    ordered = sorted(trace, key=rank)
-    slack = min(trace, key=slack_rank)
-    shortlist = list(dict.fromkeys(tuple(row["design"]) for row in [*ordered[:2], slack, *ordered]))
-    shortlist = [list(vec) for vec in shortlist[:SHORTLIST]]
-    checks = [dict(design=x, measurement=meter.evaluate("validation", x)) for x in shortlist]
+    if not response_search:
+        ordered = sorted(trace, key=rank)
+        slack = min(trace, key=slack_rank)
+        shortlist = list(dict.fromkeys(tuple(row["design"]) for row in [*ordered[:2], slack, *ordered]))
+        shortlist = [list(vec) for vec in shortlist[:SHORTLIST]]
+        checks = [dict(design=x, measurement=meter.evaluate("validation", x)) for x in shortlist]
     selected = min(checks, key=rank)
     accounting = dict(search=sum(len(r["measurement"]["packets"]) for r in trace),
                       validation=sum(len(r["measurement"]["packets"]) for r in checks))
@@ -162,13 +176,13 @@ def run_arm(folder, seed, arm, meter, models):
     return result
 
 
-def evaluate_holdout(designs, out, workers):
+def evaluate_holdout(designs, out, workers, seed=HOLDOUT_SEED):
     def evaluate(job):
         key, index = job
         path = out / f"{index:03d}-{key}.json"
         if path.exists():
             return read(path)
-        row = dict(design=key, **holdout_episode(designs[key], HOLDOUT_SEED, index))
+        row = dict(design=key, **holdout_episode(designs[key], seed, index))
         d.write_json(path, row)
         return row
 
@@ -202,7 +216,7 @@ def summarize(locks, episodes):
                      development_pass=item["development_pass"],
                      **by_design[item["design"]][PRIMARY_RX]) for item in locks["runs"]]
     methods = {}
-    for arm in ARMS:
+    for arm in dict.fromkeys(row["arm"] for row in per_seed):
         subset = [row for row in per_seed if row["arm"] == arm]
         qualified = [r for r in subset if r["development_pass"] and r["all_pass"]]
         methods[arm] = dict(seeds=len(subset), development_pass_seeds=sum(r["development_pass"] for r in subset),
@@ -215,13 +229,32 @@ def summarize(locks, episodes):
     return dict(methods=methods, per_seed=per_seed, by_design=by_design, baseline=by_design[locks["baseline"]])
 
 
+def paired_vs_bo(per_seed):
+    baseline = {row["seed"]: row for row in per_seed if row["arm"] == "constrained_search"}
+    pairs = {}
+    for row in per_seed:
+        if row["arm"] == "constrained_search" or row["seed"] not in baseline:
+            continue
+        old = baseline[row["seed"]]
+        new_pass = row["development_pass"] and row["all_pass"]
+        old_pass = old["development_pass"] and old["all_pass"]
+        delta = row["tx_pj_bit"] - old["tx_pj_bit"] if new_pass and old_pass else None
+        result = dict(seed=row["seed"], qualified=new_pass, bo_qualified=old_pass,
+                      delta_tx_pj_bit=delta)
+        pairs.setdefault(row["arm"], []).append(result)
+    return pairs
+
+
 def execute(args):
     torch.set_num_threads(1)
     binary, env = d.link.simulator()
-    x_source, y_source, source = source_panel()
+    arms, seeds = args.methods, args.seeds
+    source_calls = {arm: SOURCE_CALLS[arm] for arm in arms}
+    uses_source = any(source_calls.values())
+    x_source, y_source, source = source_panel() if uses_source else (None, None, None)
     dev = read(DEV_MODEL)
     channels = pick_channels(dev["bank"])
-    if len(set(channels)) != 4 or dev["dev_seed"] == HOLDOUT_SEED:
+    if len(set(channels)) != 4 or dev["dev_seed"] == args.holdout_seed:
         raise ValueError("Expected four separate development channels and a fresh holdout seed")
     dependencies = [
         *sorted((ROOT / "experiments").glob("serdes*.py")),
@@ -234,12 +267,12 @@ def execute(args):
         *(d.LINK_ROOT / name for name in ("link.py", "coupled_link.py", "assets/45nm_bulk.txt")),
     ]
     proto = dict(
-        arms=list(ARMS), seeds=list(SEEDS), source=source, source_measurements=SOURCE_CALLS,
+        arms=list(arms), seeds=list(seeds), source=source, source_measurements=source_calls,
         dev=dict(seed=dev["dev_seed"], channels=channels, initial_points=INITIAL_COUNT,
                  search_designs=SEARCH_STEPS, validation_designs=SHORTLIST,
                  search_calls=SEARCH_BUDGET, validation_calls=CHECK_BUDGET,
                  search_payload_bits=64, validation_payload_bits=128, probes_per_transient=3),
-        holdout=dict(seed=HOLDOUT_SEED, channels=HOLDOUT_CHANNELS, payload_bits=512,
+        holdout=dict(seed=args.holdout_seed, channels=HOLDOUT_CHANNELS, payload_bits=512,
                      payload_packets=4, physical_calls_per_episode=7),
         primary_rx=PRIMARY_RX, rx_policies=list(RX_POLICIES), probe_bits=PROBE_BITS,
         lanes=LANES, devices=108, variables=list(d.NAMES),
@@ -249,15 +282,20 @@ def execute(args):
         versions=dict(numpy=np.__version__, scipy=scipy.__version__, torch=torch.__version__),
         code={str(p.relative_to(ROOT)): d.file_hash(p) for p in dependencies},
     )
+    if any(arm in RESPONSE_ARMS for arm in arms):
+        proto["dev"]["response_validation_after_search_designs"] = list(VALIDATE_AFTER)
     out = args.output
     freeze(out / "protocol.json", proto)
-    models = SourceModels(x_source, y_source)
-    jobs = [(seed, arm) for seed in SEEDS for arm in ARMS]
+    models = SourceModels(x_source, y_source) if set(TRANSFER).intersection(arms) else None
+    source_response = (SourceResponse(d.NAMES, d.NAMES, x_source, y_source)
+                       if "response_transfer" in arms else None)
+    jobs = [(seed, arm) for seed in seeds for arm in arms]
     with ThreadPoolExecutor(max_workers=args.workers) as spice:
         dev_meter = Development(out / "dev", dev["dev_seed"], channels, spice)
         with ThreadPoolExecutor(max_workers=len(jobs)) as search:
-            runs = list(search.map(lambda job: run_arm(out / "runs", *job, dev_meter, models), jobs))
-    for seed in SEEDS:
+            runs = list(search.map(
+                lambda job: run_arm(out / "runs", *job, dev_meter, models, source_response), jobs))
+    for seed in seeds:
         for run in (r for r in runs if r["seed"] == seed):
             if [r["design"] for r in run["trace"][:INITIAL_COUNT]] != [x.tolist() for x in init(seed)]:
                 raise ValueError("Common initial points differ across methods")
@@ -276,7 +314,7 @@ def execute(args):
     print(f"Locked {len(runs)} trajectories and the high-drive reference on {len(designs)} distinct designs.", flush=True)
     if args.development_only:
         return
-    episodes = evaluate_holdout(designs, out / "holdout", args.workers)
+    episodes = evaluate_holdout(designs, out / "holdout", args.workers, args.holdout_seed)
     summary = summarize(locks, episodes)
     unique_dev_calls = sum(len(list((out / "dev" / stage).glob("*.json")))
                            for stage in ("search", "validation"))
@@ -284,8 +322,10 @@ def execute(args):
                    physical_development_transients=unique_dev_calls,
                    logical_development_transients=len(runs) * (SEARCH_BUDGET + CHECK_BUDGET),
                    physical_holdout_transients=len(episodes) * 7,
-                   source_archive_transients=200, holdout_channels=HOLDOUT_CHANNELS,
+                   source_archive_transients=200 if uses_source else 0, holdout_channels=HOLDOUT_CHANNELS,
                    selection_policy=PRIMARY_RX, holdout_rows=episodes)
+    if any(arm in RESPONSE_ARMS for arm in arms):
+        summary["paired_vs_constrained_search"] = paired_vs_bo(summary["per_seed"])
     d.write_json(out / "summary.json", summary)
     print(json.dumps(summary["methods"], indent=2), flush=True)
 
@@ -295,9 +335,16 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=10)
     parser.add_argument("--development-only", action="store_true")
+    parser.add_argument("--methods", nargs="+", choices=METHODS, default=ARMS)
+    parser.add_argument("--seeds", nargs="+", type=int, default=SEEDS)
+    parser.add_argument("--holdout-seed", type=int, default=HOLDOUT_SEED)
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be positive")
+    if len(set(args.methods)) != len(args.methods) or len(set(args.seeds)) != len(args.seeds):
+        parser.error("--methods and --seeds must not contain duplicates")
+    if args.holdout_seed < 0 or min(args.seeds) < 0:
+        parser.error("Seeds must be nonnegative")
     args.output.mkdir(parents=True, exist_ok=True)
     with (args.output / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
