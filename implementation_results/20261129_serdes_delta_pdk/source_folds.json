@@ -1,0 +1,221 @@
+{
+  "by_domain": {
+    "sky130_base": {
+      "regression": {
+        "epoch": 40,
+        "false_pass": 0,
+        "failed_examples": 95,
+        "false_pass_rate": 0.0,
+        "mse": 0.12836630359364765,
+        "top_pick_pass_rate": 0.65625,
+        "margin_drop_mae_vvdd": 0.009153750390108841,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "contrast": {
+        "epoch": 70,
+        "false_pass": 0,
+        "failed_examples": 95,
+        "false_pass_rate": 0.0,
+        "mse": 0.12390578459139479,
+        "top_pick_pass_rate": 0.65625,
+        "margin_drop_mae_vvdd": 0.010312995536482,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "shuffled": {
+        "epoch": 60,
+        "false_pass": 1,
+        "failed_examples": 95,
+        "false_pass_rate": 0.010526315789473684,
+        "mse": 0.11443115961075682,
+        "top_pick_pass_rate": 0.65625,
+        "margin_drop_mae_vvdd": 0.009713728712671843,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "set_mlp": {
+        "epoch": 30,
+        "false_pass": 1,
+        "failed_examples": 95,
+        "false_pass_rate": 0.010526315789473684,
+        "mse": 0.1536431143964364,
+        "top_pick_pass_rate": 0.625,
+        "margin_drop_mae_vvdd": 0.01190194974386832,
+        "examples": 256,
+        "ranked_groups": 32
+      }
+    },
+    "sky130_deeper": {
+      "regression": {
+        "epoch": 30,
+        "false_pass": 4,
+        "failed_examples": 65,
+        "false_pass_rate": 0.06153846153846154,
+        "mse": 0.43405192010526156,
+        "top_pick_pass_rate": 0.78125,
+        "margin_drop_mae_vvdd": 0.01102771515363609,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "contrast": {
+        "epoch": 20,
+        "false_pass": 5,
+        "failed_examples": 65,
+        "false_pass_rate": 0.07692307692307693,
+        "mse": 0.46153009667199796,
+        "top_pick_pass_rate": 0.78125,
+        "margin_drop_mae_vvdd": 0.012759935638103055,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "shuffled": {
+        "epoch": 70,
+        "false_pass": 5,
+        "failed_examples": 65,
+        "false_pass_rate": 0.07692307692307693,
+        "mse": 0.4246291553166235,
+        "top_pick_pass_rate": 0.78125,
+        "margin_drop_mae_vvdd": 0.01026315362368982,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "set_mlp": {
+        "epoch": 20,
+        "false_pass": 4,
+        "failed_examples": 65,
+        "false_pass_rate": 0.06153846153846154,
+        "mse": 0.4542807281704102,
+        "top_pick_pass_rate": 0.8125,
+        "margin_drop_mae_vvdd": 0.01285852526621846,
+        "examples": 256,
+        "ranked_groups": 32
+      }
+    },
+    "gf180_base": {
+      "regression": {
+        "epoch": 40,
+        "false_pass": 1,
+        "failed_examples": 121,
+        "false_pass_rate": 0.008264462809917356,
+        "mse": 0.5001492747254007,
+        "top_pick_pass_rate": 0.59375,
+        "margin_drop_mae_vvdd": 0.013059267021056462,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "contrast": {
+        "epoch": 20,
+        "false_pass": 1,
+        "failed_examples": 121,
+        "false_pass_rate": 0.008264462809917356,
+        "mse": 0.5448791923047311,
+        "top_pick_pass_rate": 0.59375,
+        "margin_drop_mae_vvdd": 0.012760788613671335,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "shuffled": {
+        "epoch": 90,
+        "false_pass": 1,
+        "failed_examples": 121,
+        "false_pass_rate": 0.008264462809917356,
+        "mse": 0.6416524902643811,
+        "top_pick_pass_rate": 0.59375,
+        "margin_drop_mae_vvdd": 0.013714054988938929,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "set_mlp": {
+        "epoch": 70,
+        "false_pass": 2,
+        "failed_examples": 121,
+        "false_pass_rate": 0.01652892561983471,
+        "mse": 0.585829607218269,
+        "top_pick_pass_rate": 0.59375,
+        "margin_drop_mae_vvdd": 0.012011045327022645,
+        "examples": 256,
+        "ranked_groups": 32
+      }
+    },
+    "gf180_split": {
+      "regression": {
+        "epoch": 10,
+        "false_pass": 2,
+        "failed_examples": 151,
+        "false_pass_rate": 0.013245033112582781,
+        "mse": 1.6686075861764564,
+        "top_pick_pass_rate": 0.40625,
+        "margin_drop_mae_vvdd": 0.012672793625203587,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "contrast": {
+        "epoch": 30,
+        "false_pass": 3,
+        "failed_examples": 151,
+        "false_pass_rate": 0.019867549668874173,
+        "mse": 1.550546881838861,
+        "top_pick_pass_rate": 0.40625,
+        "margin_drop_mae_vvdd": 0.012426578968161534,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "shuffled": {
+        "epoch": 10,
+        "false_pass": 2,
+        "failed_examples": 151,
+        "false_pass_rate": 0.013245033112582781,
+        "mse": 1.7014792263254481,
+        "top_pick_pass_rate": 0.40625,
+        "margin_drop_mae_vvdd": 0.01277229936617801,
+        "examples": 256,
+        "ranked_groups": 32
+      },
+      "set_mlp": {
+        "epoch": 10,
+        "false_pass": 2,
+        "failed_examples": 151,
+        "false_pass_rate": 0.013245033112582781,
+        "mse": 1.6324048818374761,
+        "top_pick_pass_rate": 0.40625,
+        "margin_drop_mae_vvdd": 0.013056061271339714,
+        "examples": 256,
+        "ranked_groups": 32
+      }
+    }
+  },
+  "pooled": {
+    "regression": {
+      "false_pass": 7,
+      "failed_examples": 432,
+      "top_picks_passed": 78,
+      "ranked_groups": 128
+    },
+    "contrast": {
+      "false_pass": 9,
+      "failed_examples": 432,
+      "top_picks_passed": 78,
+      "ranked_groups": 128
+    },
+    "shuffled": {
+      "false_pass": 9,
+      "failed_examples": 432,
+      "top_picks_passed": 78,
+      "ranked_groups": 128
+    },
+    "set_mlp": {
+      "false_pass": 9,
+      "failed_examples": 432,
+      "top_picks_passed": 78,
+      "ranked_groups": 128
+    }
+  },
+  "source_transients": {
+    "sky130_base": 288,
+    "sky130_deeper": 288,
+    "gf180_base": 288,
+    "gf180_split": 288
+  },
+  "examples": 1024
+}

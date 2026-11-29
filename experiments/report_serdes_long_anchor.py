@@ -1,5 +1,6 @@
 """Verify and report the early versus late three-lane SerDes schedule trial."""
 import argparse
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +33,7 @@ def verify(folder, protocol, locks, data, episodes):
     initial = {r["seed"]: r for r in locks["initial_references"]}
     dev_packets = set()
     runtime = {m: [] for m in METHODS}
+    failures = {m: Counter({"long_checks": 0, "failed_long": 0, "short_pass_long_fail": 0}) for m in METHODS}
     for slot in locks["runs"]:
         seed, arm = slot["seed"], slot["arm"]
         run = read(folder / "runs" / f"{seed}-{arm}.json")
@@ -48,6 +50,11 @@ def verify(folder, protocol, locks, data, episodes):
             raise ValueError("Long validation used an unmeasured or repeated design")
         if run["selected"] != min(checks, key=rank) or locks["designs"][slot["design"]] != run["selected"]["design"]:
             raise ValueError("Selected design differs from the measured shortlist")
+        short_qualified = {tuple(r["design"]): r["measurement"]["feasible"] for r in trace}
+        for r in checks:
+            failed = not r["measurement"]["feasible"]
+            failures[arm].update(long_checks=1, failed_long=int(failed),
+                                 short_pass_long_fail=int(failed and short_qualified[tuple(r["design"])]))
         for r in trace + checks:
             for packet in r["measurement"]["packets"]:
                 dev_packets.update([packet["payload_seed"], *packet.get("probe_seeds", [])])
@@ -73,7 +80,7 @@ def verify(folder, protocol, locks, data, episodes):
     test_packets = {p["seed"] for row in episodes.values() for p in row["probe"] + row["validation"]}
     if len(test_packets) != 112 or dev_packets & test_packets:
         raise ValueError("Development and held-out packets overlap")
-    return runtime
+    return runtime, failures
 
 
 def main():
@@ -87,7 +94,7 @@ def main():
     if manifest["run"]["status"] != "completed":
         raise ValueError("Unfinished experiment")
     episodes = audit(data, protocol, lock)
-    runtime = verify(folder, protocol, lock, data, episodes)
+    runtime, failures = verify(folder, protocol, lock, data, episodes)
     comparisons = {}
     for old, new in ((BRACKET, EARLY), (BRACKET, LATE), (LATE, EARLY)):
         rows, _ = channel_comparison(data, episodes, (old, new), SEEDS)
@@ -125,6 +132,12 @@ def main():
         old, new = label.split(":")
         lines.append(f"| {NAMES[old]} 대비 {NAMES[new]} | {row['fully_qualified']}/5 | "
                      f"{fmt(row['mean_full_delta'], sign=True)} | {fmt(row['mean_common_delta'], sign=True)} |")
+    lines += ["", "## 개발에서의 긴 패킷 실패", "",
+              "| 방법 | 전체 긴 검증 | 긴 검증 실패 | 짧게 통과한 뒤 긴 검증 실패 |",
+              "|---|---:|---:|---:|"]
+    for arm, row in failures.items():
+        lines.append(f"| {NAMES[arm]} | {row['long_checks']} | {row['failed_long']} | "
+                     f"{row['short_pass_long_fail']} |")
     nlogical, nphysical = [data[k] for k in ("logical_development_transients", "physical_development_transients")]
     lines += ["", f"개발 논리 SPICE {nlogical:,}회 중 {nphysical:,}회가 고유 물리 측정이고 "
               f"{nlogical-nphysical:,}회가 캐시 재사용이다. 독립 평가에는 {data['physical_holdout_transients']:,}회, "
@@ -140,7 +153,7 @@ def main():
     (out / "RESULTS_KO.md").write_text("\n".join(lines))
     d.write_json(out / "comparison.json", dict(methods=data["methods"], per_seed=data["per_seed"],
                  comparisons=comparisons, qualified_reference_improvements=improvements,
-                 initial_references=list(initial.values()), runtime=runtime,
+                 initial_references=list(initial.values()), runtime=runtime, development_failures=failures,
                  summary_sha256=d.file_hash(folder / "summary.json")))
 
 

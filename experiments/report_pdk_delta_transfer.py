@@ -8,6 +8,7 @@ from experiments.run_serdes_seven import mean, rank, read
 from experiments.serdes_anchor_search import EARLY, SCHEDULES
 from experiments.serdes_phase_measure import PRIMARY_RX, assess, d
 from experiments.collect_tx_deltas import domains, initial
+from experiments.tx_pdk_three_lane import cases_for
 
 
 def verify(folder, protocol, lock, data, domain):
@@ -18,6 +19,7 @@ def verify(folder, protocol, lock, data, domain):
         raise ValueError("Missing paired trial")
     dev_seeds = set()
     timing = {m: [] for m in protocol["methods"]}
+    weights = {m: [] for m in protocol["methods"]}
     for row in lock["runs"]:
         seed, arm = row["seed"], row["arm"]
         run = read(folder / "runs" / f"{seed}-{arm}.json")
@@ -38,6 +40,9 @@ def verify(folder, protocol, lock, data, domain):
         for visit in run["decisions"]:
             if visit["distance"] > visit["radius"] + 1e-12 or (arm == TARGET and any(visit["weights"])):
                 raise ValueError("Target-only source leakage or out-of-radius candidate")
+            if len(visit["weights"]) != 3 or any(not 0 <= w <= 1 for w in visit["weights"]):
+                raise ValueError("Invalid source mixture weights")
+            weights[arm].append(visit["weights"])
         timing[arm].append(run["timing"])
     episodes = data["measurements"]
     expected = {(i, key) for i in range(16) for key in lock["designs"]}
@@ -46,10 +51,12 @@ def verify(folder, protocol, lock, data, domain):
     ids = {p["seed"] for r in episodes for p in r["packets"]}
     if len(ids) != 112 or ids.intersection(dev_seeds):
         raise ValueError("Development and independent packets overlap")
+    seeds = {i: [p.seed for p in cases_for(domain, protocol["holdout"]["root"], i, 512)] for i in range(16)}
     for r in episodes:
         frames = r["packets"]
-        if [p["bits"] for p in frames] != [64]*3+[512]*4:
-            raise ValueError("Unexpected held-out packet length")
+        if ([p["bits"] for p in frames] != [64]*3+[512]*4 or
+                [p["seed"] for p in frames] != seeds[r["channel"]]):
+            raise ValueError("Unexpected held-out packet length or identity")
         if any("invalid" in p for p in frames):
             actual = dict(all_pass=False, energy=None, reason="invalid_transient")
         else:
@@ -59,21 +66,28 @@ def verify(folder, protocol, lock, data, domain):
     expected = final_report(lock, episodes, protocol["methods"])
     if any(value != data[key] for key, value in expected.items()):
         raise ValueError("Published summary differs from the raw episodes")
-    return timing
+    return timing, weights
 
 
 def report(folder, models, output, gf):
     protocol, lock, data = [read(folder / name) for name in ("protocol.json", "locked.json", "summary.json")]
     domain = domains(gf)[protocol["domain"]]
-    timing = verify(folder, protocol, lock, data, domain)
+    timing, weights = verify(folder, protocol, lock, data, domain)
     source = read(models / "protocol.json")
+    if protocol["source"]["protocol"] != d.file_hash(models / "protocol.json"):
+        raise ValueError("Target trial and source fit protocol differ")
     seen = set(source["train_domains"] + source["validation_domains"])
     if any(p == domain.process or t == domain.topology for p, t in (name.split("_", 1) for name in seen)):
         raise ValueError("Source folds are not independent of the target design domain")
     validation = {}
     for m in protocol["methods"]:
         if m != TARGET:
-            rows = read(models / m / "validation.json")
+            directory = models / m
+            complete = read(directory / "complete.json")
+            if protocol["source"]["weights"][m] != d.file_hash(directory / "weights.pt") or any(
+                    d.file_hash(directory / name) != digest for name, digest in complete["files"].items()):
+                raise ValueError(f"Source model used in evaluation differs for {m}")
+            rows = read(directory / "validation.json")
             validation[m] = min(rows, key=lambda r: (r["false_pass_rate"], r["mse"]))
     lines = [
         "# 교차 PDK·TX 사이징 변화량 전이", "",
@@ -104,6 +118,11 @@ def report(folder, models, output, gf):
     for name, r in validation.items():
         lines.append(f"| {name} | {r['epoch']} | {r['false_pass_rate']:.4f} | {r['mse']:.4f} | "
                      f"{r['top_pick_pass_rate']:.4f} |")
+    lines += ["", "| 모델 | 제안 수 | 평균 소스 가중치 (에너지 / 마진 / 오버슈트) |",
+              "|---|---:|---|"]
+    for mode, values in weights.items():
+        averages = " / ".join(f"{mean(column):.3f}" for column in zip(*values))
+        lines.append(f"| {mode} | {len(values)} | {averages} |")
     lines += ["", f"선행 소스 비용 {data['source_measurements']:,}회, 타깃 개발 논리 "
               f"{data['logical_target_measurements']:,}회 및 고유 물리 {data['physical_target_measurements']:,}회, "
               f"독립 검증 {data['physical_holdout_transients']:,}회.",
@@ -111,7 +130,7 @@ def report(folder, models, output, gf):
     output.mkdir(parents=True, exist_ok=True)
     (output / "RESULTS_KO.md").write_text("\n".join(lines))
     d.write_json(output / "comparison.json", dict(methods=data["methods"], paired=rows,
-                 validation=validation, per_seed=data["per_seed"], timing=timing,
+                 validation=validation, per_seed=data["per_seed"], timing=timing, weights=weights,
                  summary_sha256=d.file_hash(folder / "summary.json")))
 
 

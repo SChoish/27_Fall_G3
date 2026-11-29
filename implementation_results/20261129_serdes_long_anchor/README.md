@@ -1,5 +1,7 @@
 # 긴 검증을 기준으로 한 3레인 SerDes 사이징
 
+[독립 비교 결과](RESULTS_KO.md) · [집계 JSON](comparison.json) · [독립 비교 원시 기록](raw_results.tar.gz)
+
 초기 긴 검증을 쓰는 타깃 전용 탐색의 일정을 기존 타깃 전용 브래킷과 비교한다. 세 방식은 8개 초기 설계, 총 18개 짧은 설계 × 4조건, 긴 설계 3개 × 8조건의 논리 SPICE 96회를 공유한다.
 
 | 방법 | 긴 검증 시점 |
@@ -24,3 +26,10 @@ python -m experiments.run_serdes_seven --output campaigns/serdes_long_anchor \
 ```
 
 필요하면 `NGSPICE_BIN`에 ngspice 경로를 지정한다. 초기 기준점의 첫 긴 검증 설계는 방법 공통 에너지 참조용으로 같은 홀드아웃에서 평가한다. 다섯 seed는 같은 RC 8채널과 RLC 8채널을 공유한다.
+
+```bash
+results=implementation_results/20261129_serdes_long_anchor
+replay=$(mktemp -d)
+tar -xzf "$results/raw_results.tar.gz" -C "$replay"
+python -m experiments.report_serdes_long_anchor "$replay/campaigns/serdes_long_anchor" "$replay/report"
+```

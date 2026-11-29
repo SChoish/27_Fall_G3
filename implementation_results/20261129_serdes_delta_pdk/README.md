@@ -1,5 +1,7 @@
 # 대응 사이징 변화량과 교차 PDK SerDes
 
+[GF180 전단 분리 결과](RESULTS_KO.md) · [네 소스 보류 도메인 검증](SOURCE_FOLDS_KO.md) · [타깃 원시 기록](target_raw.tar.gz) · [소스 실측과 모델](source_raw.tar.gz)
+
 ## 실제 ngspice 포트 점검
 
 두 공정의 세 TX 구조를 같은 세 레인·누화 경로·개발 RC/RLC 채널에 연결했다. 기준 구조는 108 MOS·6변수이며, 프리드라이버 한 단 추가와 pull-up/pull-down 구동 분리는 각각 114 MOS·7변수다. 깊은 구조는 패킷 생성 시 신호 극성을 맞춘다. 공정별 명목 VDD를 사용하고 상대 전압 마진을 측정한다. 두 누화원·R/L/C·수신 포트를 명시한 실제 넷리스트를 계산에 썼다.
@@ -43,3 +45,18 @@ python -m experiments.run_pdk_delta_transfer --gf-model "$gf" --domain gf180_spl
 ```
 
 학습은 최대 100 epoch이고, 10 epoch마다 거짓 합격 비율과 변화량 오차 순으로 체크포인트를 고른다. 교차 PDK·구조를 동시에 평가하는 모델은 SKY130 기준과 추가 단에서 전체 기준점 그룹을 나눠 학습·검증하고, GF180과 전단 분리 구조의 라벨은 모두 제외한다. 각 타깃 최적화에는 학습한 모형을 고정하고, 짧은 실측에서 에너지·마진·오버슈트별 전이 가중치와 긴 실측의 안전 여유만 갱신한다. 독립 채널 통과와 최종 에너지는 타깃 SPICE로 판정한다.
+
+## 저장된 자료로 결과 재집계
+
+```bash
+results=implementation_results/20261129_serdes_delta_pdk
+replay=$(mktemp -d)
+tar -xzf "$results/source_raw.tar.gz" -C "$replay"
+tar -xzf "$results/target_raw.tar.gz" -C "$replay"
+gzip -dc third_party/gf180_serdes/gf180_tt.spice.gz > "$replay/gf180_tt.spice"
+python -m experiments.report_tx_delta_folds "$replay/campaigns" "$replay/report"
+python -m experiments.report_pdk_delta_transfer \
+  --run "$replay/campaigns/serdes_gf_split_transfer" \
+  --models "$replay/campaigns/serdes_source_sky_base_deeper" \
+  --gf-model "$replay/gf180_tt.spice" --output "$replay/report"
+```
