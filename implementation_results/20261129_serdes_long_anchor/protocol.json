@@ -1,0 +1,38 @@
+{
+  "claim_id": "G3_SERDES_LONG_ANCHOR_96",
+  "mathematics": {
+    "assertion_tested": "Compare target-only long-anchored change prediction and late long-validation scheduling to the original target-only bracket search, using paired measurements and an independent frozen holdout.",
+    "coefficient_domain": "ngspice 44.2 PTM 45 nm 108-MOS 3-lane SerDes, synthetic coupled RC/RLC, six shared TX sizing coordinates",
+    "conventions": "Eight common initial designs; 18 short designs across four development channels and three long designs across two payloads on each of the same channels. Early long checks follow short designs 8, 13 and 18. Late anchor and bracket checks follow 12, 15 and 18. The long-anchored methods share candidate rules and a three-probe quadratic RX calibration at phase codes 16, 32 and 48. A candidate can replace the long center only by passing the measured long panel at lower mean TX energy. Use a separate holdout with four 512-bit payloads per channel, all lanes margin >= 0.08 V/VDD, zero center errors and overshoot <= 0.20 VDD. Evaluate each early long-checked initial reference on the same holdout and report its cost separately as part of the deduplicated holdout panel.",
+    "inputs": [
+      "Validated bracket campaign branch f0adb0ff095f78ffba59627e2f4bb3218098fcbe",
+      "The pinned four-channel development bank and common six-coordinate sizing bounds"
+    ],
+    "bounds": {
+      "search_seeds": 5,
+      "methods": 3,
+      "target_development_transients_per_seed_method": 96,
+      "source_transients": 0,
+      "independent_RC_channels": 8,
+      "independent_RLC_channels": 8,
+      "payload_bits_per_validation_packet": 512
+    },
+    "non_claims": [
+      "This compares target-only search and scheduling on one PTM circuit and one fixed held-out channel panel.",
+      "The long-margin reserve is a scoring heuristic; final qualification is established on measured packets.",
+      "Reported energy is TX supply energy during payload; no RX power claim."
+    ]
+  },
+  "software": [
+    {"name": "CPython", "version": "3.10.18"},
+    {"name": "ngspice", "version": "44.2"},
+    {"name": "NumPy", "version": "2.2.6"},
+    {"name": "SciPy", "version": "1.15.3"},
+    {"name": "PyTorch", "version": "2.7.1+cu126"}
+  ],
+  "randomness": {
+    "used": true,
+    "generator": "NumPy default_rng and SeedSequence plus scrambled Sobol candidate directions",
+    "seed": "Search 71, 72, 73, 74, 75; development 49101; independent holdout 49123"
+  }
+}

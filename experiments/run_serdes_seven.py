@@ -14,6 +14,7 @@ import torch
 
 from experiments.run_phase_sizing import init, pick_channels
 from experiments.run_three_lane import HIGH_DRIVE
+from experiments.serdes_anchor_search import EARLY, SCHEDULES, AnchorSearch
 from experiments.serdes_direction_search import (
     ARMS as DIRECTION_ARMS, BRACKET_ARMS, BracketDirectionSearch, DirectionSearch, SourceDirections,
 )
@@ -38,7 +39,7 @@ HOLDOUT_SEED = 49108
 HOLDOUT_CHANNELS = 16
 DIRECTION_METHODS = (*DIRECTION_ARMS, *BRACKET_ARMS)
 DIRECTION_TRANSFER = ("direction_transfer", "bracket_transfer")
-METHODS = (*ARMS, *RESPONSE_ARMS, ENERGY_TRANSFER_ARM, *DIRECTION_METHODS)
+METHODS = (*ARMS, *RESPONSE_ARMS, ENERGY_TRANSFER_ARM, *DIRECTION_METHODS, *SCHEDULES)
 SOURCE_CALLS = {name: 200 if name in (*TRANSFER, "response_transfer", ENERGY_TRANSFER_ARM, *DIRECTION_TRANSFER)
                 else 0 for name in METHODS}
 SEARCH_BUDGET = 72
@@ -141,8 +142,12 @@ def run_arm(folder, seed, arm, meter, models, source_response=None, energy_sourc
     start = init(seed)
     if len(start) != INITIAL_COUNT:
         raise ValueError("Unexpected common initial design count")
-    interleaved = arm in (*RESPONSE_ARMS, *DIRECTION_METHODS)
-    if arm in DIRECTION_METHODS:
+    anchor_search = arm in SCHEDULES
+    interleaved = arm in (*RESPONSE_ARMS, *DIRECTION_METHODS, *SCHEDULES)
+    schedule = SCHEDULES.get(arm, VALIDATE_AFTER)
+    if anchor_search:
+        optimizer = AnchorSearch(seed)
+    elif arm in DIRECTION_METHODS:
         transfer = arm in DIRECTION_TRANSFER
         if transfer and source_directions is None:
             raise ValueError("Direction transfer requires a source direction bank")
@@ -164,12 +169,17 @@ def run_arm(folder, seed, arm, meter, models, source_response=None, energy_sourc
         measured = meter.evaluate("search", design)
         trace.append(dict(design=design, point=point.tolist(), measurement=measured))
         if interleaved:
-            if arm in DIRECTION_METHODS and step >= INITIAL_COUNT:
-                optimizer.observe(trace)
-            if len(trace) in VALIDATE_AFTER:
+            if step >= INITIAL_COUNT:
+                if anchor_search:
+                    optimizer.observe_short(trace)
+                elif arm in DIRECTION_METHODS:
+                    optimizer.observe(trace)
+            if len(trace) in schedule:
                 candidate = optimizer.validate(trace, checks)
                 validation = meter.evaluate("validation", candidate)
                 checks.append(dict(design=candidate, measurement=validation, after_search=step + 1))
+                if anchor_search:
+                    optimizer.observe_long(trace, checks)
         else:
             optimizer.observe(point, measured["labels"])
 
@@ -307,6 +317,9 @@ def execute(args):
         proto["dev"]["response_validation_after_search_designs"] = list(VALIDATE_AFTER)
     if any(arm in DIRECTION_METHODS for arm in arms):
         proto["dev"]["direction_validation_after_search_designs"] = list(VALIDATE_AFTER)
+    anchor_schedules = {arm: list(SCHEDULES[arm]) for arm in arms if arm in SCHEDULES}
+    if anchor_schedules:
+        proto["dev"]["anchor_validation_after_search_designs"] = anchor_schedules
     if ENERGY_TRANSFER_ARM in arms:
         proto["energy_transfer"] = dict(source_labels=["log_tx_pj_bit"],
                                         adjusted_prediction="log_energy_mean",
@@ -333,15 +346,24 @@ def execute(args):
                 raise ValueError("Common initial points differ across methods")
     designs = {}
     selections = []
+    initial_references = []
     for row in runs:
         chosen = row["selected"]
         key = fingerprint(chosen["design"])
         designs[key] = chosen["design"]
         selections.append(dict(seed=row["seed"], arm=row["arm"], design=key,
                                development_pass=chosen["measurement"]["feasible"]))
+        if row["arm"] == EARLY:
+            initial = row["validation"][0]
+            reference = fingerprint(initial["design"])
+            designs[reference] = initial["design"]
+            initial_references.append(dict(seed=row["seed"], design=reference,
+                                           development_pass=initial["measurement"]["feasible"]))
     baseline = fingerprint(HIGH_DRIVE)
     designs[baseline] = HIGH_DRIVE
     locks = dict(designs=designs, runs=selections, baseline=baseline, protocol_sha256=d.file_hash(out / "protocol.json"))
+    if initial_references:
+        locks["initial_references"] = initial_references
     freeze(out / "locked.json", locks)
     print(f"Locked {len(runs)} trajectories and the high-drive reference on {len(designs)} distinct designs.", flush=True)
     if args.development_only:
@@ -362,6 +384,12 @@ def execute(args):
         summary["paired_vs_direction_search"] = paired_vs(summary["per_seed"], "direction_search")
     if all(arm in arms for arm in BRACKET_ARMS):
         summary["paired_vs_bracket_search"] = paired_vs(summary["per_seed"], "bracket_search")
+    if anchor_schedules:
+        summary["paired_vs_bracket_search"] = paired_vs(summary["per_seed"], "bracket_search")
+        summary["paired_vs_long_anchor_late"] = paired_vs(summary["per_seed"], "long_anchor_late")
+        summary["initial_references"] = [
+            dict(row, **summary["by_design"][row["design"]][PRIMARY_RX]) for row in initial_references
+        ]
     d.write_json(out / "summary.json", summary)
     print(json.dumps(summary["methods"], indent=2), flush=True)
 

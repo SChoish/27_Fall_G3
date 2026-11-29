@@ -1,0 +1,48 @@
+{
+  "claim_id": "G3_SERDES_LONG_ANCHOR_SPICE_PILOT",
+  "mathematics": {
+    "assertion_tested": "Exercise the early schedule on one PTM optimizer seed in ngspice, and record physical short/long qualification and anchor updates.",
+    "coefficient_domain": "ngspice 44.2 PTM 45 nm 108-MOS 3-lane SerDes, synthetic coupled RC/RLC, six shared TX sizing coordinates",
+    "conventions": "Run only the early arm with short-design checks after 8, 13 and 18. Measure all 96 budgeted target transients and save the frozen design prior to any holdout.",
+    "inputs": [
+      "Validated bracket campaign branch f0adb0ff095f78ffba59627e2f4bb3218098fcbe",
+      "The pinned four-channel development bank and common six-coordinate sizing bounds"
+    ],
+    "bounds": {
+      "search_seeds": 1,
+      "methods": 1,
+      "target_transients": 96,
+      "holdout_channels": 0
+    },
+    "non_claims": [
+      "No optimizer comparison or independent holdout qualification is made in this pilot."
+    ]
+  },
+  "software": [
+    {
+      "name": "CPython",
+      "version": "3.10.18"
+    },
+    {
+      "name": "ngspice",
+      "version": "44.2"
+    },
+    {
+      "name": "NumPy",
+      "version": "2.2.6"
+    },
+    {
+      "name": "SciPy",
+      "version": "1.15.3"
+    },
+    {
+      "name": "PyTorch",
+      "version": "2.7.1+cu126"
+    }
+  ],
+  "randomness": {
+    "used": true,
+    "generator": "NumPy default_rng and SeedSequence plus scrambled Sobol candidate directions",
+    "seed": "Optimizer seed 70, fixed 3-lane development channel seed 49101"
+  }
+}
