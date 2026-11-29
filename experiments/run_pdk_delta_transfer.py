@@ -1,0 +1,234 @@
+"""Compare frozen source delta models to target-only sizing on a new PDK/TX."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+from pathlib import Path
+from subprocess import TimeoutExpired
+from time import perf_counter
+
+import numpy as np
+import torch
+
+from experiments.collect_tx_deltas import development, domains, initial
+from experiments.run_serdes_seven import Development, fingerprint, freeze, mean, paired_vs, rank, read
+from experiments.serdes_anchor_search import EARLY, SCHEDULES, AnchorSearch
+from experiments.serdes_phase_measure import PRIMARY_RX, assess
+from experiments.train_tx_deltas import MODES
+from experiments.tx_delta_graph import PacketDeltaPredictor, SharedDelta
+from experiments.tx_pdk_three_lane import cases_for, curve, d, packet, simulate
+
+
+TARGET = "target_only"
+METHODS = (TARGET, *MODES)
+LANE_CASES = (("search", 64, (3,)), ("validation", 128, (4, 5)))
+
+
+class PDKMeter(Development):
+    def __init__(self, out, domain, root, indices, pool):
+        super().__init__(out, root, indices, pool)
+        self.domain = domain
+        self.cases = {}
+        for stage, bits, selected in LANE_CASES:
+            suites = [cases_for(domain, root, index, bits) for index in indices]
+            self.cases[stage] = [(*cases[:3], cases[k]) for cases in suites for k in selected]
+
+    def packet(self, stage, design_id, design, index, cases):
+        result_path = self.folder / stage / f"{design_id}-{index}.json"
+        if result_path.exists():
+            result = read(result_path)
+            if result["design"] != design or result["payload_seed"] != cases[-1].seed:
+                raise ValueError("Cached PDK packet belongs to a different measurement")
+            return result
+        try:
+            result = packet(self.domain, design, cases)
+        except (RuntimeError, ValueError, TimeoutExpired) as error:
+            result = dict(payload_seed=cases[-1].seed, invalid=str(error)[-1500:])
+        result["design"] = design
+        d.write_json(result_path, result)
+        return result
+
+
+def run_trial(folder, domain, seed, arm, meter, source, cost):
+    path = folder / f"{seed}-{arm}.json"
+    if path.exists():
+        return read(path)
+    started = perf_counter()
+    proposal_time = selection_time = 0.
+    optimizer = AnchorSearch(seed, source)
+    starts = initial(domain, seed)
+    trace, checks = [], []
+    for step in range(1, 19):
+        if step <= 8:
+            design = starts[step - 1].tolist()
+            point = domain.encode(design)
+        else:
+            t = perf_counter()
+            point = optimizer.ask(trace, checks)
+            proposal_time += perf_counter() - t
+            design = domain.decode(point).tolist()
+        measured = meter.evaluate("search", design)
+        trace.append(dict(design=design, point=point.tolist(), measurement=measured))
+        if step > 8:
+            optimizer.observe_short(trace)
+        if step in SCHEDULES[EARLY]:
+            t = perf_counter()
+            candidate = optimizer.validate(trace, checks)
+            selection_time += perf_counter() - t
+            checks.append(dict(design=candidate, after_search=step,
+                               measurement=meter.evaluate("validation", candidate)))
+            optimizer.observe_long(trace, checks)
+    accounting = [sum(len(r["measurement"]["packets"]) for r in rows) for rows in (trace, checks)]
+    if accounting != [72, 24]:
+        raise ValueError("Unexpected target budget")
+    result = dict(seed=seed, arm=arm, trace=trace, validation=checks, selected=min(checks, key=rank),
+                  decisions=optimizer.decisions, source_measurements=cost, logical_target_calls=96,
+                  timing=dict(proposals_seconds=proposal_time, shortlist_seconds=selection_time,
+                              wall_seconds=perf_counter()-started))
+    d.write_json(path, result)
+    print(f"{domain.name} {seed} {arm} locked dev_pass={result['selected']['measurement']['feasible']}", flush=True)
+    return result
+
+
+def load_models(folder, domain, targets, methods, device):
+    used = [method for method in methods if method != TARGET]
+    if not used:
+        return {}, 0, {}
+    if folder is None:
+        raise ValueError("Source weights are required for learned comparison arms")
+    meta = read(folder / "protocol.json")
+    seen = set(meta["train_domains"] + meta["validation_domains"])
+    if any(p == domain.process or t == domain.topology for p, t in (name.split("_", 1) for name in seen)):
+        raise ValueError("Source fit exposed the held-out process or TX topology")
+    models, hashes = {}, {}
+    for method in used:
+        path = folder / method / "weights.pt"
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+        if checkpoint["mode"] != method:
+            raise ValueError("Source checkpoint belongs to another comparison arm")
+        net = SharedDelta(use_edges=method != "set_mlp")
+        net.load_state_dict(checkpoint["state"])
+        models[method] = PacketDeltaPredictor(net, domain, targets, device)
+        hashes[method] = d.file_hash(path)
+    return models, meta["source_transients"], {"domains": sorted(seen), "weights": hashes,
+                                               "protocol": d.file_hash(folder / "protocol.json")}
+
+
+def holdout_episode(domain, design, root, slot):
+    cases = cases_for(domain, root, slot, 512)
+    waves = []
+    for case in cases:
+        try:
+            waves.append(curve(simulate(domain, design, case), case))
+        except (RuntimeError, ValueError, TimeoutExpired) as error:
+            waves.append({"invalid": str(error)[-1500:], "bits": case.bits, "seed": case.seed})
+    if any("invalid" in wave for wave in waves):
+        measured = dict(all_pass=False, energy=None, reason="invalid_transient")
+    else:
+        measured = assess(waves[:3], waves[3:], (PRIMARY_RX,))[PRIMARY_RX]
+    return dict(channel=slot, packets=waves, measurement=measured)
+
+
+def final_report(locks, episodes, methods):
+    groups = {key: [r["measurement"] for r in episodes if r["design"] == key] for key in locks["designs"]}
+    per_design = {key: dict(passed=sum(r["all_pass"] for r in rows),
+                            all_pass=all(r["all_pass"] for r in rows),
+                            tx_pj_bit=mean(r["energy"] for r in rows if r["energy"] is not None))
+                  for key, rows in groups.items()}
+    per_seed = [dict(row, **per_design[row["design"]]) for row in locks["runs"]]
+    reference = {r["seed"]: dict(r, **per_design[r["design"]]) for r in locks["initial"]}
+    aggregate = {}
+    for arm in methods:
+        rows = [r for r in per_seed if r["arm"] == arm]
+        qualified = [r for r in rows if r["all_pass"] and r["development_pass"]]
+        improvement = [1 - r["tx_pj_bit"] / reference[r["seed"]]["tx_pj_bit"] for r in qualified
+                       if reference[r["seed"]]["all_pass"] and reference[r["seed"]]["development_pass"]]
+        aggregate[arm] = dict(qualified_seeds=len(qualified), dev_pass=sum(r["development_pass"] for r in rows),
+                              channel_pass=sum(r["passed"] for r in rows),
+                              qualified_tx_pj_bit=mean(r["tx_pj_bit"] for r in qualified),
+                              initial_reference_pairs=len(improvement),
+                              median_initial_energy_reduction=float(np.median(improvement)) if improvement else None)
+    return dict(methods=aggregate, per_seed=per_seed, initial_reference=list(reference.values()),
+                paired_vs_target=paired_vs(per_seed, TARGET), physical_holdout_transients=7*len(episodes))
+
+
+def run(args):
+    domain = domains(args.gf_model)[args.domain]
+    root, indices = development()
+    if args.holdout_seed == root or len(set(args.seeds)) != len(args.seeds) or len(set(args.methods)) != len(args.methods):
+        raise ValueError("Expected unique methods and seeds and disjoint holdout")
+    test_cases = [cases_for(domain, root, index, 64)[3] for index in indices]
+    models, cost, provenance = load_models(args.models, domain, test_cases, args.methods, args.device)
+    code = ["experiments/run_pdk_delta_transfer.py", "experiments/serdes_anchor_search.py",
+            "experiments/tx_pdk_three_lane.py", "experiments/collect_tx_deltas.py",
+            "experiments/train_tx_deltas.py", "experiments/tx_delta_graph.py",
+            "experiments/run_serdes_seven.py", "experiments/serdes_phase_measure.py"]
+    protocol = dict(domain=domain.name, sizing=list(domain.names), low=domain.low.tolist(),
+                    high=domain.high.tolist(), model_sha256=d.file_hash(domain.model),
+                    methods=args.methods, seeds=args.seeds, development=dict(root=root, indices=indices),
+                    holdout=dict(root=args.holdout_seed, channels=16, bits=512, packets_per_channel=4),
+                    source=provenance, source_measurements=cost,
+                    code={file: d.file_hash(file) for file in code},
+                    simulator_sha256=d.file_hash(d.link.simulator()[0]))
+    freeze(args.output / "protocol.json", protocol)
+    work = [(seed, arm) for seed in args.seeds for arm in args.methods]
+    with ThreadPoolExecutor(max_workers=args.workers) as spice:
+        meter = PDKMeter(args.output / "dev", domain, root, indices, spice)
+        # Each arm shares immutable source weights. Its ridge adapter is local to the run.
+        with ThreadPoolExecutor(max_workers=len(work)) as optimizers:
+            runs = list(optimizers.map(
+                lambda item: run_trial(args.output / "runs", domain, *item, meter, models.get(item[1]),
+                                       cost if item[1] != TARGET else 0), work))
+
+    locks = {"designs": {}, "runs": [], "initial": []}
+    for r in runs:
+        for kind, selected in (("runs", r["selected"]), ("initial", r["validation"][0])):
+            if kind == "initial" and r["arm"] != TARGET:
+                continue
+            design = selected["design"]
+            key = fingerprint(design)
+            locks["designs"][key] = design
+            tag = dict(seed=r["seed"], design=key, development_pass=selected["measurement"]["feasible"])
+            locks[kind].append(dict(tag, arm=r["arm"]) if kind == "runs" else tag)
+    freeze(args.output / "locked.json", locks)
+    if args.development_only:
+        return
+
+    def evaluate(job):
+        i, key = job
+        path = args.output / "holdout" / f"{i:03d}-{key}.json"
+        if path.exists():
+            return read(path)
+        row = dict(design=key, **holdout_episode(domain, locks["designs"][key], args.holdout_seed, i))
+        d.write_json(path, row)
+        return row
+
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        episodes = list(pool.map(evaluate, [(i, k) for i in range(16) for k in locks["designs"]]))
+    results = final_report(locks, episodes, args.methods)
+    results.update(measurements=episodes, source_measurements=cost, logical_target_measurements=len(runs)*96,
+                   physical_target_measurements=sum(len(list((args.output/"dev"/k).glob("*.json")))
+                                                    for k, _, _ in LANE_CASES))
+    d.write_json(args.output / "summary.json", results)
+    print(results["methods"], flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gf-model", type=Path, required=True)
+    parser.add_argument("--models", type=Path)
+    parser.add_argument("--domain", default="gf180_split")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--methods", nargs="+", choices=METHODS, default=METHODS)
+    parser.add_argument("--seeds", nargs="+", type=int, default=[81, 82, 83, 84, 85])
+    parser.add_argument("--holdout-seed", type=int, default=49124)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--development-only", action="store_true")
+    opts = parser.parse_args()
+    if opts.workers < 1 or min(opts.seeds) < 0 or opts.holdout_seed < 0 or TARGET not in opts.methods:
+        parser.error("Use positive workers, nonnegative seeds and a target-only control")
+    torch.set_num_threads(1)
+    opts.output.mkdir(parents=True, exist_ok=True)
+    with (opts.output / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(opts)
