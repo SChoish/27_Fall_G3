@@ -14,7 +14,9 @@ import torch
 
 from experiments.run_phase_sizing import init, pick_channels
 from experiments.run_three_lane import HIGH_DRIVE
-from experiments.serdes_direction_search import ARMS as DIRECTION_ARMS, DirectionSearch, SourceDirections
+from experiments.serdes_direction_search import (
+    ARMS as DIRECTION_ARMS, BRACKET_ARMS, BracketDirectionSearch, DirectionSearch, SourceDirections,
+)
 from experiments.serdes_phase_measure import (
     LANES, MARGIN_MIN, OVERSHOOT_MAX, PRIMARY_RX, PROBE_BITS, RX_POLICIES,
     development_cases, development_packet, holdout_episode, d,
@@ -34,8 +36,10 @@ SHORTLIST = 3
 SEEDS = (21, 22, 23)
 HOLDOUT_SEED = 49108
 HOLDOUT_CHANNELS = 16
-METHODS = (*ARMS, *RESPONSE_ARMS, ENERGY_TRANSFER_ARM, *DIRECTION_ARMS)
-SOURCE_CALLS = {name: 200 if name in (*TRANSFER, "response_transfer", ENERGY_TRANSFER_ARM, "direction_transfer")
+DIRECTION_METHODS = (*DIRECTION_ARMS, *BRACKET_ARMS)
+DIRECTION_TRANSFER = ("direction_transfer", "bracket_transfer")
+METHODS = (*ARMS, *RESPONSE_ARMS, ENERGY_TRANSFER_ARM, *DIRECTION_METHODS)
+SOURCE_CALLS = {name: 200 if name in (*TRANSFER, "response_transfer", ENERGY_TRANSFER_ARM, *DIRECTION_TRANSFER)
                 else 0 for name in METHODS}
 SEARCH_BUDGET = 72
 CHECK_BUDGET = 24
@@ -137,11 +141,13 @@ def run_arm(folder, seed, arm, meter, models, source_response=None, energy_sourc
     start = init(seed)
     if len(start) != INITIAL_COUNT:
         raise ValueError("Unexpected common initial design count")
-    interleaved = arm in (*RESPONSE_ARMS, *DIRECTION_ARMS)
-    if arm in DIRECTION_ARMS:
-        if arm == "direction_transfer" and source_directions is None:
+    interleaved = arm in (*RESPONSE_ARMS, *DIRECTION_METHODS)
+    if arm in DIRECTION_METHODS:
+        transfer = arm in DIRECTION_TRANSFER
+        if transfer and source_directions is None:
             raise ValueError("Direction transfer requires a source direction bank")
-        optimizer = DirectionSearch(seed, source_directions if arm == "direction_transfer" else None)
+        search_type = BracketDirectionSearch if arm in BRACKET_ARMS else DirectionSearch
+        optimizer = search_type(seed, source_directions if transfer else None)
     elif arm in RESPONSE_ARMS:
         optimizer = ResponseSearch(seed, source_response if arm == "response_transfer" else None)
     else:
@@ -158,7 +164,7 @@ def run_arm(folder, seed, arm, meter, models, source_response=None, energy_sourc
         measured = meter.evaluate("search", design)
         trace.append(dict(design=design, point=point.tolist(), measurement=measured))
         if interleaved:
-            if arm in DIRECTION_ARMS and step >= INITIAL_COUNT:
+            if arm in DIRECTION_METHODS and step >= INITIAL_COUNT:
                 optimizer.observe(trace)
             if len(trace) in VALIDATE_AFTER:
                 candidate = optimizer.validate(trace, checks)
@@ -299,7 +305,7 @@ def execute(args):
     )
     if any(arm in RESPONSE_ARMS for arm in arms):
         proto["dev"]["response_validation_after_search_designs"] = list(VALIDATE_AFTER)
-    if any(arm in DIRECTION_ARMS for arm in arms):
+    if any(arm in DIRECTION_METHODS for arm in arms):
         proto["dev"]["direction_validation_after_search_designs"] = list(VALIDATE_AFTER)
     if ENERGY_TRANSFER_ARM in arms:
         proto["energy_transfer"] = dict(source_labels=["log_tx_pj_bit"],
@@ -313,7 +319,7 @@ def execute(args):
     energy_source = (SourceResponse(d.NAMES, d.NAMES, x_source, y_source[:, :1])
                      if ENERGY_TRANSFER_ARM in arms else None)
     source_directions = (SourceDirections(d.NAMES, d.NAMES, x_source, y_source[:, 0])
-                         if "direction_transfer" in arms else None)
+                         if set(DIRECTION_TRANSFER).intersection(arms) else None)
     jobs = [(seed, arm) for seed in seeds for arm in arms]
     with ThreadPoolExecutor(max_workers=args.workers) as spice:
         dev_meter = Development(out / "dev", dev["dev_seed"], channels, spice)
@@ -354,6 +360,8 @@ def execute(args):
         summary["paired_vs_constrained_search"] = paired_vs_bo(summary["per_seed"])
     if all(arm in arms for arm in DIRECTION_ARMS):
         summary["paired_vs_direction_search"] = paired_vs(summary["per_seed"], "direction_search")
+    if all(arm in arms for arm in BRACKET_ARMS):
+        summary["paired_vs_bracket_search"] = paired_vs(summary["per_seed"], "bracket_search")
     d.write_json(out / "summary.json", summary)
     print(json.dumps(summary["methods"], indent=2), flush=True)
 

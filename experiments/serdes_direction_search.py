@@ -7,6 +7,7 @@ from experiments.serdes_response_search import responses
 
 
 ARMS = ("direction_search", "direction_transfer")
+BRACKET_ARMS = ("bracket_search", "bracket_transfer")
 
 
 def unit_directions(vectors):
@@ -133,7 +134,7 @@ class DirectionSearch:
             self.source_visits += 1
             self.source_wins += int(gain)
 
-    def ask(self, trace, checks):
+    def ask(self, trace, checks, *, include_source=True):
         rng = np.random.default_rng([self.seed, len(trace), 7031])
         history = np.array([row["point"] for row in trace])
         valid, short, corrected = estimated_long_rows(trace, checks)
@@ -149,7 +150,7 @@ class DirectionSearch:
         axes = np.eye(len(anchor))
         directions = np.vstack((down_energy, down_quality, down_energy + .75 * down_quality, axes, -axes))
         target_count = len(directions)
-        if self.source is not None:
+        if include_source and self.source is not None:
             directions = np.vstack((directions, self.source.propose(anchor)))
         directions = unit_directions(directions)
         slopes = directions @ gradient
@@ -202,3 +203,107 @@ class DirectionSearch:
         else:
             choice = np.lexsort((estimates[:, 0], quality_rank(estimates)))[0]
         return valid[options[choice]]["design"]
+
+
+def qualify_step(feasible, rejected, radius, distance):
+    """Interpolate each measured constraint to keep reserve on the passing side."""
+    rise = rejected - feasible
+    limit = np.full_like(rise, np.inf)
+    np.divide(-feasible, rise, out=limit, where=rise > 0)
+    return min(.60 * float(limit.min()), .65, radius / distance)
+
+
+class BracketDirectionSearch(DirectionSearch):
+    """Prefer measured design pairs and refine each failing move along its own ray."""
+
+    def __init__(self, seed, source=None):
+        super().__init__(seed, source)
+        self.radius = .10
+        self.failed_ray = None
+
+    def observe(self, trace):
+        super().observe(trace)
+        self.radius = min(self.radius, .18)
+        decision = self.decisions[-1]
+        self.failed_ray = None
+        if "anchor_step" in decision:
+            anchor = decision["anchor_step"] - 1
+            if trace[anchor]["measurement"]["feasible"] and not trace[-1]["measurement"]["feasible"]:
+                self.failed_ray = (anchor, len(trace) - 1)
+
+    def bracket(self, trace, anchor, endpoint):
+        a, b = (np.asarray(trace[i]["point"]) for i in (anchor, endpoint))
+        distance = np.abs(b - a).max()
+        if distance <= 1e-8:
+            return a, 0.
+        good, bad = (trace[i]["measurement"] for i in (anchor, endpoint))
+        if bad["labels"] is None:
+            fraction = min(.25, self.radius / distance)
+        else:
+            short_a, short_b = (np.sinh(responses(row, 1)[1:]) for row in (good, bad))
+            fraction = qualify_step(short_a, short_b, self.radius, distance)
+        return a + fraction * (b - a), fraction
+
+    def ask(self, trace, checks):
+        history = np.array([row["point"] for row in trace])
+        valid, short, corrected = estimated_long_rows(trace, checks)
+        trace_index = {id(row): i for i, row in enumerate(trace)}
+        points = np.array([row["point"] for row in valid])
+        rejected = {tuple(check["design"]) for check in checks if not check["measurement"]["feasible"]}
+        passed = [i for i, row in enumerate(valid) if row["measurement"]["feasible"]
+                  and tuple(row["design"]) not in rejected]
+        if not passed:
+            # Recover feasibility with the target-only local direction routine.
+            return super().ask(trace, checks, include_source=False)
+
+        if self.failed_ray is not None:
+            anchor, failed = self.failed_ray
+            if tuple(trace[anchor]["design"]) not in rejected:
+                point, _ = self.bracket(trace, anchor, failed)
+                if np.abs(history - point).max(axis=1).min() > .007:
+                    return self.record(trace, checks, point, anchor, "refine", failed)
+
+        anchor = min(passed, key=lambda i: (max(0., corrected[i, 1:].max()), corrected[i, 0]))
+        root = trace_index[id(valid[anchor])]
+        bank = self.source.propose(points[anchor]) if self.source is not None else np.empty((0, points.shape[1]))
+        target_energy = short[anchor, 0]
+        donors = []
+        for i in np.flatnonzero(short[:, 0] < target_energy - .002):
+            donor = trace_index[id(valid[i])]
+            point, fraction = self.bracket(trace, root, donor)
+            if np.abs(history - point).max(axis=1).min() <= .007:
+                continue
+            displacement = point - points[anchor]
+            alignment = max(0., float(np.max(bank @ displacement /
+                              (np.linalg.norm(bank, axis=1) * np.linalg.norm(displacement)),
+                              initial=0.)))
+            gain = fraction * (target_energy - short[i, 0])
+            donors.append((point, donor, gain, alignment))
+        if donors:
+            trust = (1 + self.source_wins) / (2 + self.source_visits)
+            ordinary = max(range(len(donors)), key=lambda i: donors[i][2])
+            chosen = max(range(len(donors)), key=lambda i: donors[i][2] * (1 + trust * donors[i][3]))
+            point, donor, gain, alignment = donors[chosen]
+            kind = "source" if chosen != ordinary else "target"
+            return self.record(trace, checks, point, root, kind, donor,
+                               log_energy_gain=float(gain), source_alignment=float(alignment))
+
+        # Every known lowering ray was exhausted. Probe one short coordinate
+        # move using the measured local energy/constraint changes to rank axes.
+        gradient = local_gradient(points, short, anchor)
+        axes = np.vstack((np.eye(points.shape[1]), -np.eye(points.shape[1])))
+        trial = np.clip(points[anchor] + min(self.radius, .04) * axes, 0, 1)
+        novel = cdist(trial, history, metric="chebyshev").min(axis=1) > 1e-5
+        if not novel.any():
+            return super().ask(trace, checks, include_source=False)
+        trial = trial[novel]
+        score = corrected[anchor] + (trial - points[anchor]) @ gradient
+        choice = int(np.lexsort((score[:, 0], quality_rank(score)))[0])
+        return self.record(trace, checks, trial[choice], root, "target", None)
+
+    def record(self, trace, checks, point, anchor, direction, endpoint, **details):
+        self.decisions.append(dict(search_observations=len(trace), validation_observations=len(checks),
+                                   anchor_step=anchor + 1, endpoint_step=None if endpoint is None else endpoint + 1,
+                                   direction=direction, radius=self.radius,
+                                   step=float(np.abs(point - trace[anchor]["point"]).max()), **details))
+        return point
