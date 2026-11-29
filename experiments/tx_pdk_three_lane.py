@@ -6,7 +6,7 @@ import tempfile
 
 import numpy as np
 
-from experiments.run_phase_feedback import curve, d, suite
+from experiments.run_phase_feedback import CODES, curve, d, suite
 from experiments.serdes_phase_measure import GUARD_BITS, LANES, PRIMARY_RX, PacketStream, assess
 from coupled_link import lane_body
 
@@ -166,12 +166,12 @@ def deck(domain, design, case):
     return "\n".join(lines) + "\n"
 
 
-def cases_for(domain, root, index, bits):
+def cases_for(domain, root, index, bits, *, stress=False):
     def align(lane):
         return replace(lane, vdd=lane.vdd * domain.nominal_vdd, coarse_latency_ui=domain.coarse_latency_ui)
 
     return [replace(c, context=d.CoupledContext(align(c.context.lane0), align(c.context.lane1),
-                                               c.context.coupling_pf)) for c in suite(root, index, bits)]
+                                               c.context.coupling_pf)) for c in suite(root, index, bits, stress=stress)]
 
 
 def simulate(domain, design, case):
@@ -206,7 +206,11 @@ def joined_frames(domain, design, cases):
     return outputs
 
 
-def packet(domain, design, cases, rx_policy=PRIMARY_RX):
+def packet(domain, design, cases, rx_policy=PRIMARY_RX, *, lane_margins=False):
     waves = joined_frames(domain, design, cases)
     score = assess(waves[:3], waves[3:], (rx_policy,))[rx_policy]
+    if lane_margins:
+        column = CODES.tolist().index(score["code"])
+        score.update(lane_margins=[row[column] for row in waves[-1]["margin"]],
+                     correlated=waves[-1]["correlated"])
     return dict(probe_seeds=[p["seed"] for p in waves[:3]], payload_seed=waves[-1]["seed"], **score)

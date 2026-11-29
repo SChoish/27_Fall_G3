@@ -57,6 +57,24 @@ class AnchorSearchTests(TestCase):
         self.assertTrue(np.all(search.penalty >= before))
         np.testing.assert_allclose(search.retry[0], [.525] * 6)
 
+    def test_stress_failure_triggers_center_recovery(self):
+        search = AnchorSearch(70, stress_slots=(2, 3))
+        anchor, candidate = [.5] * 7, [.55] * 7
+        packet = dict(energy=2., margin=.13, overshoot=.1, lane_margins=[.13, .2, .2])
+        rows = [dict(packet) for _ in range(4)]
+        rows[2].update(margin=.06, lane_margins=[.06, .2, .2])
+        search.decisions.append({"anchor": 1})
+        search.observe_short([dict(point=anchor), dict(point=candidate, measurement=dict(
+            labels=[0., 0.], feasible=False, packets=rows))])
+        self.assertTrue(search.recovery)
+        self.assertEqual(search.retry, [])
+        self.assertEqual(search.stress_columns(13), [9, 12])
+        self.assertEqual(search.stress_columns(25), [15, 18, 21, 24])
+        y = np.full((3, 13), .5)
+        y[:, 0] = [.05, -.05, -.1]
+        y[:, 9] = [.9, .4, .2]
+        self.assertEqual(search.pick(y, 0.), 1)
+
     def test_matched_budget_uses_the_configured_long_schedule(self):
         with tempfile.TemporaryDirectory() as folder:
             prefix = []

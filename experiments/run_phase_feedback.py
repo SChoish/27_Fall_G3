@@ -34,8 +34,12 @@ def channel(root_seed, index):
                 inductance=rng.uniform(.18,.42) if index%2 else 0.)
 
 
-def suite(root_seed, index, long_bits):
+def suite(root_seed, index, long_bits, *, stress=False):
     settings=channel(root_seed,index)
+    if stress:
+        rate = (settings['rate'] - 1.92) / (2.38 - 1.92)
+        coupling = (settings['coupling'] - .045) / (.105 - .045)
+        settings.update(rate=2.24 + .14 * rate, coupling=.085 + .020 * coupling)
     out=[]
     for k in range(7):
         packet_seed=int(np.random.SeedSequence([3197,root_seed,index,k]).generate_state(1)[0])

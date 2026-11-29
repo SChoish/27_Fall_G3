@@ -1,6 +1,7 @@
 """Compare frozen source delta models to target-only sizing on a new PDK/TX."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import fcntl
 from pathlib import Path
 from subprocess import TimeoutExpired
@@ -12,7 +13,7 @@ import torch
 from experiments.collect_tx_deltas import development, domains, initial
 from experiments.run_serdes_seven import Development, fingerprint, freeze, mean, paired_vs, rank, read
 from experiments.serdes_anchor_search import EARLY, SCHEDULES, AnchorSearch
-from experiments.serdes_phase_measure import PRIMARY_RX, QUADRATIC_RX_POLICIES, assess
+from experiments.serdes_phase_measure import BOUNDED_RX, PRIMARY_RX, QUADRATIC_RX_POLICIES, assess
 from experiments.train_tx_deltas import MODES
 from experiments.tx_delta_graph import PacketDeltaPredictor, SharedDelta
 from experiments.tx_pdk_three_lane import cases_for, curve, d, packet, simulate
@@ -21,17 +22,38 @@ from experiments.tx_pdk_three_lane import cases_for, curve, d, packet, simulate
 TARGET = "target_only"
 METHODS = (TARGET, *MODES)
 LANE_CASES = (("search", 64, (3,)), ("validation", 128, (4, 5)))
+STRESS_SLOTS = (2, 3)
+STRESS_HOLDOUT = tuple(range(8, 16))
+
+
+def development_layout(root, indices, stress_root=None):
+    if stress_root is None:
+        return [(root, i, False) for i in indices]
+    return [(root, indices[0], False), (root, indices[-1], False),
+            (stress_root, 0, True), (stress_root, 1, True)]
+
+
+def development_frames(domain, layout):
+    stages = {}
+    for stage, bits, payloads in LANE_CASES:
+        cases = []
+        for root, index, stress in layout:
+            suite = cases_for(domain, root, index, bits, stress=stress)
+            if stress:
+                suite[3] = replace(suite[3], correlated=True)
+            selected = (4, 6) if stress and stage == "validation" else payloads
+            cases.extend([(*suite[:3], suite[k]) for k in selected])
+        stages[stage] = cases
+    return stages
 
 
 class PDKMeter(Development):
-    def __init__(self, out, domain, root, indices, pool, rx_policy=PRIMARY_RX):
+    def __init__(self, out, domain, root, indices, pool, rx_policy=PRIMARY_RX, *, stress_root=None):
         super().__init__(out, root, indices, pool)
         self.domain = domain
         self.rx_policy = rx_policy
-        self.cases = {}
-        for stage, bits, selected in LANE_CASES:
-            suites = [cases_for(domain, root, index, bits) for index in indices]
-            self.cases[stage] = [(*cases[:3], cases[k]) for cases in suites for k in selected]
+        self.stress_slots = STRESS_SLOTS if stress_root is not None else ()
+        self.cases = development_frames(domain, development_layout(root, indices, stress_root))
 
     def packet(self, stage, design_id, design, index, cases):
         result_path = self.folder / stage / f"{design_id}-{index}.json"
@@ -43,7 +65,7 @@ class PDKMeter(Development):
                 raise ValueError("Cached PDK packet was scored with a different RX policy")
             return result
         try:
-            result = packet(self.domain, design, cases, self.rx_policy)
+            result = packet(self.domain, design, cases, self.rx_policy, lane_margins=bool(self.stress_slots))
         except (RuntimeError, ValueError, TimeoutExpired) as error:
             result = dict(payload_seed=cases[-1].seed, invalid=str(error)[-1500:])
         result["design"] = design
@@ -58,7 +80,7 @@ def run_trial(folder, domain, seed, arm, meter, source, cost):
         return read(path)
     started = perf_counter()
     proposal_time = selection_time = 0.
-    optimizer = AnchorSearch(seed, source)
+    optimizer = AnchorSearch(seed, source, stress_slots=meter.stress_slots)
     starts = initial(domain, seed)
     trace, checks = [], []
     for step in range(1, 19):
@@ -117,8 +139,8 @@ def load_models(folder, domain, targets, methods, device):
                                                "protocol": d.file_hash(folder / "protocol.json")}
 
 
-def holdout_episode(domain, design, root, slot, rx_policy=PRIMARY_RX):
-    cases = cases_for(domain, root, slot, 512)
+def holdout_episode(domain, design, root, slot, rx_policy=PRIMARY_RX, *, stress=False):
+    cases = cases_for(domain, root, slot, 512, stress=stress)
     waves = []
     for case in cases:
         try:
@@ -160,13 +182,17 @@ def run(args):
     root, indices = development()
     if args.holdout_seed == root or len(set(args.seeds)) != len(args.seeds) or len(set(args.methods)) != len(args.methods):
         raise ValueError("Expected unique methods and seeds and disjoint holdout")
-    test_cases = [cases_for(domain, root, index, 64)[3] for index in indices]
+    stress = args.stress_development_seed is not None
+    if stress and (args.rx_policy != BOUNDED_RX or args.stress_development_seed in (root, args.holdout_seed)):
+        raise ValueError("Crosstalk recovery requires bounded RX and separate development and holdout roots")
+    layout = development_layout(root, indices, args.stress_development_seed)
+    test_cases = [frames[-1] for frames in development_frames(domain, layout)["search"]]
     models, cost, provenance = load_models(args.models, domain, test_cases, args.methods, args.device)
     code = ["experiments/run_pdk_delta_transfer.py", "experiments/serdes_anchor_search.py",
             "experiments/tx_pdk_three_lane.py", "experiments/collect_tx_deltas.py",
             "experiments/train_tx_deltas.py", "experiments/tx_delta_graph.py",
             "experiments/run_serdes_seven.py", "experiments/serdes_phase_measure.py",
-            "experiments/analyze_phase_feedback.py"]
+            "experiments/analyze_phase_feedback.py", "experiments/run_phase_feedback.py"]
     protocol = dict(domain=domain.name, sizing=list(domain.names), low=domain.low.tolist(),
                     high=domain.high.tolist(), model_sha256=d.file_hash(domain.model),
                     methods=args.methods, seeds=args.seeds, development=dict(root=root, indices=indices),
@@ -175,10 +201,14 @@ def run(args):
                     rx_policy=args.rx_policy,
                     code={file: d.file_hash(file) for file in code},
                     simulator_sha256=d.file_hash(d.link.simulator()[0]))
+    if stress:
+        protocol["development"]["layout"] = [list(case) for case in layout]
+        protocol["holdout"]["stress_slots"] = list(STRESS_HOLDOUT)
     freeze(args.output / "protocol.json", protocol)
     work = [(seed, arm) for seed in args.seeds for arm in args.methods]
     with ThreadPoolExecutor(max_workers=args.workers) as spice:
-        meter = PDKMeter(args.output / "dev", domain, root, indices, spice, args.rx_policy)
+        meter = PDKMeter(args.output / "dev", domain, root, indices, spice, args.rx_policy,
+                         stress_root=args.stress_development_seed)
         # Each arm shares immutable source weights. Its ridge adapter is local to the run.
         with ThreadPoolExecutor(max_workers=len(work)) as optimizers:
             runs = list(optimizers.map(
@@ -205,7 +235,7 @@ def run(args):
         if path.exists():
             return read(path)
         row = dict(design=key, **holdout_episode(domain, locks["designs"][key], args.holdout_seed, i,
-                                                 args.rx_policy))
+                                                 args.rx_policy, stress=stress and i in STRESS_HOLDOUT))
         d.write_json(path, row)
         return row
 
@@ -229,12 +259,15 @@ if __name__ == "__main__":
     parser.add_argument("--seeds", nargs="+", type=int, default=[81, 82, 83, 84, 85])
     parser.add_argument("--holdout-seed", type=int, default=49124)
     parser.add_argument("--rx-policy", choices=QUADRATIC_RX_POLICIES, default=PRIMARY_RX)
+    parser.add_argument("--stress-development-seed", type=int)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--development-only", action="store_true")
     opts = parser.parse_args()
     if opts.workers < 1 or min(opts.seeds) < 0 or opts.holdout_seed < 0 or TARGET not in opts.methods:
         parser.error("Use positive workers, nonnegative seeds and a target-only control")
+    if opts.stress_development_seed is not None and opts.stress_development_seed < 0:
+        parser.error("Use a nonnegative stress development seed")
     torch.set_num_threads(1)
     opts.output.mkdir(parents=True, exist_ok=True)
     with (opts.output / ".lock").open("a") as lock:

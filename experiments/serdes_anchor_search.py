@@ -9,6 +9,7 @@ SCHEDULES = {EARLY: (8, 13, 18), LATE: (12, 15, 18)}
 MIN_MARGIN, MAX_OVERSHOOT = .08, .20
 MIN_RADIUS, INIT_RADIUS, MAX_RADIUS = .025, .10, .18
 PENALTY = np.array([.01 / MIN_MARGIN, .01 / MAX_OVERSHOOT]) / INIT_RADIUS
+CENTER_RESERVE = .02 / MIN_MARGIN
 
 
 def responses(measurement):
@@ -53,23 +54,24 @@ def candidates(anchor, radius, history, rng, retries=(), reserves=()):
     return points[cdist(points, history, metric="chebyshev").min(axis=1) > 1e-7]
 
 
-def repeat_quality(short):
+def repeat_quality(short, width=2):
     """Development measurement order is two long payloads per short channel."""
-    return np.repeat(short.reshape(-1, 2), 2, axis=0)
+    return np.repeat(short.reshape(-1, width), 2, axis=0)
 
 
 def long_prediction(short_dx, long_center, penalty, distances):
     n = len(short_dx)
-    changes = np.repeat(short_dx[:, 1:].reshape(n, -1, 2), 2, axis=1)
-    quality = long_center[1:].reshape(-1, 2) + changes - distances[:, None, None] * penalty
+    width = penalty.shape[1]
+    changes = np.repeat(short_dx[:, 1:].reshape(n, -1, width), 2, axis=1)
+    quality = long_center[1:].reshape(-1, width) + changes - distances[:, None, None] * penalty
     return np.c_[long_center[0] + short_dx[:, 0], quality.reshape(n, -1)]
 
 
 class ChangeMixer:
     """Mix source and target predictions separately for energy, margin and overshoot."""
-    def __init__(self, dimension):
-        self.groups = np.r_[0, np.tile([1, 2], (dimension - 1) // 2)]
-        self.loss = np.zeros((2, 3))
+    def __init__(self, dimension, groups=None):
+        self.groups = np.r_[0, np.tile([1, 2], (dimension - 1) // 2)] if groups is None else groups
+        self.loss = np.zeros((2, self.groups.max() + 1))
         self.n = 0
 
     def observe(self, truth, estimates, anchor, scale):
@@ -78,13 +80,13 @@ class ChangeMixer:
             cost = np.square((guessed - truth) / scale)
             false_pass = (anchor + truth < 0) & (anchor + guessed >= 0)
             cost[(self.groups != 0) & false_pass] *= 3
-            errors.append([cost[self.groups == i].mean() for i in range(3)])
+            errors.append([cost[self.groups == i].mean() for i in range(self.loss.shape[1])])
         self.loss += np.asarray(errors)
         self.n += 1
 
     def weights(self):
         if self.n < 3:
-            return np.zeros(3)
+            return np.zeros(self.loss.shape[1])
         mean_error = self.loss / self.n
         return np.clip((mean_error[0] - mean_error[1]) / (mean_error[0] + .1), 0, 1)
 
@@ -98,15 +100,69 @@ class ChangeMixer:
 
 
 class AnchorSearch:
-    def __init__(self, seed, source=None):
+    def __init__(self, seed, source=None, *, stress_slots=()):
         self.seed, self.source = seed, source
         self.radius = INIT_RADIUS
-        self.penalty = np.broadcast_to(PENALTY, (8, 2)).copy()
+        self.stress_slots = tuple(stress_slots)
+        self.recovery = False
+        penalty = PENALTY if not self.stress_slots else np.r_[PENALTY, PENALTY[0]]
+        self.penalty = np.broadcast_to(penalty, (8, len(penalty))).copy()
         self.retry = []
         self.decisions = []
-        self.mixer = ChangeMixer(9)
+        groups = None
+        if self.stress_slots:
+            labels = [(1, 2, 3 if i in self.stress_slots else 1) for i in range(4)]
+            groups = np.r_[0, np.asarray(labels).ravel()]
+        self.mixer = ChangeMixer(9, groups)
         self.initialized_mixer = False
         self.pending = None
+
+    def response(self, measurement):
+        y = responses(measurement)
+        if y is None or not self.stress_slots:
+            return y
+        lanes = np.asarray([p["lane_margins"] for p in measurement["packets"]])
+        center = lanes[:, 0] / MIN_MARGIN - 1
+        quality = y[1:].reshape(-1, 2)
+        stress = self.stress_packets(len(lanes))
+        quality[stress, 0] = lanes[stress, 1:].min(axis=1) / MIN_MARGIN - 1
+        return np.r_[y[0], np.c_[quality, center].ravel()]
+
+    def stress_packets(self, count):
+        repeats = count // 4
+        return [i * repeats + j for i in self.stress_slots for j in range(repeats)]
+
+    def stress_columns(self, width):
+        return [3 + 3 * i for i in self.stress_packets((width - 1) // 3)]
+
+    def guarded(self, predicted):
+        if not self.stress_slots:
+            return predicted
+        values = predicted.copy()
+        values[:, self.stress_columns(values.shape[1])] -= CENTER_RESERVE
+        return values
+
+    def stress_failed(self, values):
+        return bool(values is not None and self.stress_slots and
+                    min(values[self.stress_columns(len(values))]) < 0.)
+
+    def source_delta(self, anchor, points):
+        prior = self.source(anchor, points)
+        if not self.stress_slots:
+            return prior
+        quality = prior[:, 1:].reshape(len(points), 4, 2)
+        # The frozen source was fit to worst-lane margin. Target center-lane
+        # observations calibrate whether that proxy helps in the stress cases.
+        return np.c_[prior[:, 0], np.concatenate((quality, quality[:, :, :1]), axis=2).reshape(len(points), -1)]
+
+    def pick(self, projected, center_energy):
+        if not self.recovery:
+            return int(closest_rank(self.guarded(projected))[0])
+        center_slack = projected[:, self.stress_columns(projected.shape[1])].min(axis=1)
+        eligible = (projected[:, 0] <= center_energy) & (projected[:, 1:].min(axis=1) >= 0.)
+        pool = np.flatnonzero(eligible) if eligible.any() else np.arange(len(projected))
+        order = np.lexsort((projected[pool, 0], -center_slack[pool]))
+        return int(pool[order[0]])
 
     @staticmethod
     def best_long(checks):
@@ -122,15 +178,16 @@ class AnchorSearch:
         if best is not None:
             index = self.index(trace, best["design"])
             if numbers[index] is not None:
-                return index, responses(best["measurement"])
+                return index, self.response(best["measurement"])
         if len(measured):
-            return int(measured[closest_rank(np.stack([numbers[i] for i in measured]))[0]]), None
+            scores = self.guarded(np.stack([numbers[i] for i in measured]))
+            return int(measured[closest_rank(scores)[0]]), None
         return 0, None
 
     def ask(self, trace, checks):
         rng = np.random.default_rng([self.seed, len(trace), 915])
         history = np.array([row["point"] for row in trace])
-        numbers = [responses(row["measurement"]) for row in trace]
+        numbers = [self.response(row["measurement"]) for row in trace]
         measured = np.array([i for i, n in enumerate(numbers) if n is not None], dtype=int)
         index, longer = self.center(trace, checks, numbers, measured)
         a = history[index]
@@ -139,8 +196,9 @@ class AnchorSearch:
         pool = candidates(a, self.radius, history, rng, self.retry, reserves)
         if not len(pool):
             raise ValueError("Local candidate set exhausted")
-        weights = np.zeros(3)
+        weights = np.zeros(self.mixer.loss.shape[1])
         pending = None
+        use_source = self.source is not None and (not self.stress_slots or self.recovery)
         if len(measured) < 3:
             pick = 0
             estimate = None
@@ -151,25 +209,33 @@ class AnchorSearch:
             steps = pool - a
             t0 = steps @ local_fit(dx, dy)
             t1 = t0
-            if self.source is not None:
-                posterior = self.source(a, history[measured])
+            if use_source:
+                posterior = self.source_delta(a, history[measured])
                 if not self.initialized_mixer:
                     self.mixer.initialize(dx, dy, posterior, center)
                     self.initialized_mixer = True
-                t1 = self.source(a, pool) + steps @ local_fit(dx, dy - posterior)
+                t1 = self.source_delta(a, pool) + steps @ local_fit(dx, dy - posterior)
                 weights = self.mixer.weights()
+                if self.stress_slots:
+                    weights[:3] = 0.
             delta = t0 + (t1 - t0) * weights[self.mixer.groups]
             distances = np.max(np.abs(steps), axis=1)
             projected = center + delta if longer is None else long_prediction(delta, longer, self.penalty, distances)
-            pick = int(closest_rank(projected)[0])
+            pick = self.pick(projected, center[0] if longer is None else longer[0])
             estimate = float(projected[pick, 1:].min())
-            if self.source is not None:
+            if use_source:
                 pending = (center, (t0[pick], t1[pick]), np.maximum(np.std(dy, axis=0), .02))
         self.pending = pending
         self.decisions.append(dict(observed=len(trace), long_observations=len(checks), anchor=index + 1,
                                    anchor_is_long_pass=longer is not None, radius=self.radius,
                                    distance=float(np.max(np.abs(pool[pick] - a))),
                                    predicted_worst_slack=estimate, weights=weights.tolist()))
+        if self.stress_slots:
+            self.decisions[-1]["center_recovery"] = self.recovery
+            if len(measured) >= 3:
+                columns = self.stress_columns(projected.shape[1])
+                self.decisions[-1]["predicted_stress_center_margin"] = float(
+                    MIN_MARGIN * (1 + min(projected[pick, columns])))
         return pool[pick]
 
     def observe_short(self, trace):
@@ -177,14 +243,18 @@ class AnchorSearch:
         decision = self.decisions[-1]
         anchor = np.asarray(trace[decision["anchor"] - 1]["point"])
         point = np.asarray(row["point"])
-        actual = responses(row["measurement"])
+        actual = self.response(row["measurement"])
         if self.pending is not None and actual is not None:
             center, guesses, scale = self.pending
             self.mixer.observe(actual - center, guesses, center, scale)
         decision["short_pass"] = row["measurement"]["feasible"]
         decision["observed_worst_slack"] = None if actual is None else float(actual[1:].min())
         self.pending = None
-        self.retry = [anchor + .5 * (point - anchor)] if not row["measurement"]["feasible"] else []
+        self.recovery = self.stress_failed(actual)
+        self.retry = [anchor + .5 * (point - anchor)] if not row["measurement"]["feasible"] and not self.recovery else []
+        if self.stress_slots:
+            decision["observed_stress_center_margin"] = None if actual is None else float(
+                MIN_MARGIN * (1 + min(actual[self.stress_columns(len(actual))])))
 
     def validate(self, trace, checks):
         done = {tuple(row["design"]) for row in checks}
@@ -194,16 +264,16 @@ class AnchorSearch:
             return trace[available[0]]["design"]
         passing = [i for i in valid if trace[i]["measurement"]["feasible"]]
         pool = passing or valid
-        numbers = np.stack([responses(trace[i]["measurement"]) for i in pool])
+        numbers = np.stack([self.response(trace[i]["measurement"]) for i in pool])
         best = self.best_long(checks)
         if best is not None:
             index = self.index(trace, best["design"])
-            short_center = responses(trace[index]["measurement"])
+            short_center = self.response(trace[index]["measurement"])
             if short_center is not None:
                 a = np.asarray(trace[index]["point"])
                 distance = np.max(np.abs(np.asarray([trace[i]["point"] for i in pool]) - a), axis=1)
-                numbers = long_prediction(numbers - short_center, responses(best["measurement"]), self.penalty, distance)
-        return trace[pool[closest_rank(numbers)[0]]]["design"]
+                numbers = long_prediction(numbers - short_center, self.response(best["measurement"]), self.penalty, distance)
+        return trace[pool[closest_rank(self.guarded(numbers))[0]]]["design"]
 
     def observe_long(self, trace, checks):
         old = self.best_long(checks[:-1])
@@ -215,17 +285,22 @@ class AnchorSearch:
             anchor = trace[self.index(trace, old["design"])]
             a, b = [np.asarray(t["point"]) for t in (anchor, current)]
             distance = np.max(np.abs(b - a))
-            sv = [responses(t["measurement"]) for t in (anchor, current)]
-            lv = [responses(t["measurement"]) for t in (old, row)]
+            sv = [self.response(t["measurement"]) for t in (anchor, current)]
+            lv = [self.response(t["measurement"]) for t in (old, row)]
             if all(v is not None for v in sv + lv) and distance > 1e-10:
-                optimistic = repeat_quality((sv[1] - sv[0])[1:]) - (lv[1] - lv[0])[1:].reshape(8, 2)
+                width = self.penalty.shape[1]
+                optimistic = (repeat_quality((sv[1] - sv[0])[1:], width) -
+                              (lv[1] - lv[0])[1:].reshape(-1, width))
                 self.penalty = np.maximum(self.penalty, optimistic / distance)
                 reserve_updated = True
         improved = bool(old is not None and new["feasible"] and new["energy"] < old["measurement"]["energy"])
         radius = self.radius
         if improved or not new["feasible"]:
             self.radius = float(np.clip(radius * (1.2 if improved else .5), MIN_RADIUS, MAX_RADIUS))
-        if old is not None and not new["feasible"] and distance > 1e-10:
+        self.recovery |= self.stress_failed(self.response(new))
+        if self.recovery:
+            self.retry = []
+        elif old is not None and not new["feasible"] and distance > 1e-10:
             self.retry = [a + min(.5, self.radius / distance) * (b - a)]
         row["anchor_update"] = dict(previous_design=None if old is None else old["design"],
                                     radius_before=radius, radius_after=self.radius,

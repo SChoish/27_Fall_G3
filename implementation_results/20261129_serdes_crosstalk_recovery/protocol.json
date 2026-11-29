@@ -1,0 +1,43 @@
+{
+  "claim_id": "G3_GF180_STRESS_CENTER_RECOVERY_96",
+  "mathematics": {
+    "assertion_tested": "Compare target-only and frozen source delta-assisted recovery under identical explicit center-lane crosstalk constraints, on a newly sampled GF180 split-drive target holdout.",
+    "coefficient_domain": "ngspice GF180MCU 3.3 V TT 114-MOS seven-coordinate three-lane TX; coupled synthetic RC/RLC model with common bounded quadratic RX",
+    "conventions": "Two previous development conditions are carried over. The other two use independently generated RC and RLC channels with 2.24–2.38 Gb/s and 0.085–0.105 pF coupling, with both aggressors transmitting complementary victim data. The 64-bit short and two 128-bit long payloads are correlated there. Candidate search and shortlist scoring prefer 0.10 V/VDD predicted stress center margin; physical qualification uses 0.08 V/VDD, zero centered errors and 0.20 VDD overshoot at the same three-probe RX policy. Short or long center-margin failure activates recovery for the following proposal. Rank recovery by maximum predicted worst stress center margin among candidates predicted to pass at or below reference energy, with full candidate pool fallback. Both arms use bounded local target ridge prediction; only the contrast arm can mix a locally cross-validated frozen SKY130 worst-lane delta proxy into the center-lane repair score. A measured long-passing TX remains the anchor until a lower-energy long-passing TX replaces it.",
+    "inputs": [
+      "Pinned GF180 split-drive three-lane model and fixed target simulator",
+      "Previous SKY130 base and deeper source fit at e59d471973d6c484f0904f2ee359be06b28e8f9e",
+      "Four common short conditions, including newly generated RC and RLC stress conditions",
+      "Fresh evaluation root 49132 with eight ordinary and eight high-rate strong-coupling channels, all separate from the previous diagnostic panel"
+    ],
+    "bounds": {
+      "search_seeds": 5,
+      "arms": 2,
+      "initial_designs": 8,
+      "short_SPICE": 72,
+      "long_SPICE": 24,
+      "long_check_after_short": [8, 13, 18],
+      "independent_channels": 16,
+      "independent_high_crosstalk_channels": 8,
+      "held_out_payload_bits": 512
+    },
+    "non_claims": [
+      "This is a paired comparison of two recovery procedures under one new protocol and one GF180 TX topology.",
+      "The earlier experiment is a retrospective diagnostic and uses a different panel.",
+      "Source worst-lane margin is a proxy whose weight may be zero; no additional source labels are measured.",
+      "TX-only pJ/bit does not include RX calibration circuit energy."
+    ]
+  },
+  "software": [
+    {"name": "CPython", "version": "3.10.18"},
+    {"name": "ngspice", "version": "44.2"},
+    {"name": "NumPy", "version": "2.2.6"},
+    {"name": "SciPy", "version": "1.15.3"},
+    {"name": "PyTorch", "version": "2.7.1+cu126"}
+  ],
+  "randomness": {
+    "used": true,
+    "generator": "NumPy default_rng and SeedSequence plus scrambled Sobol candidate directions",
+    "seed": "Search 101–105; ordinary development root 49101, stress development 49131; independent holdout 49132"
+  }
+}
