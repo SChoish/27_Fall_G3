@@ -1,10 +1,12 @@
 import tempfile
 from pathlib import Path
 from unittest import TestCase
+from types import SimpleNamespace
 
 import numpy as np
 
 from experiments.run_serdes_seven import run_arm
+from experiments.run_pdk_delta_transfer import development_frames, development_layout
 from experiments.serdes_anchor_search import EARLY, LATE, SCHEDULES, AnchorSearch, ChangeMixer, long_prediction
 from experiments.tests.test_serdes_response_search import SyntheticMeter
 
@@ -74,6 +76,19 @@ class AnchorSearchTests(TestCase):
         y[:, 0] = [.05, -.05, -.1]
         y[:, 9] = [.9, .4, .2]
         self.assertEqual(search.pick(y, 0.), 1)
+
+    def test_development_stress_uses_correlated_rc_and_rlc(self):
+        domain = SimpleNamespace(nominal_vdd=3.3, coarse_latency_ui=1.)
+        layout = development_layout(49101, [12, 11, 14, 9], 49131)
+        frames = development_frames(domain, layout)
+        self.assertEqual(len(frames["search"]), 4)
+        self.assertEqual(len(frames["validation"]), 8)
+        stress = [row[-1] for row in frames["search"][2:]]
+        self.assertEqual([p.context.lane0.inductance_nh > 0 for p in stress], [False, True])
+        for packet in stress + [row[-1] for row in frames["validation"][4:]]:
+            self.assertTrue(packet.correlated)
+            self.assertTrue(2.24 <= packet.context.lane0.rate_gbps <= 2.38)
+            self.assertTrue(.085 <= packet.context.coupling_pf <= .105)
 
     def test_matched_budget_uses_the_configured_long_schedule(self):
         with tempfile.TemporaryDirectory() as folder:

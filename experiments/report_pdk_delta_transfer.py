@@ -4,16 +4,21 @@ from pathlib import Path
 
 from experiments.analyze_phase_feedback import CODES, score
 from experiments.report_serdes_seven import fmt
-from experiments.run_pdk_delta_transfer import LANE_CASES, TARGET, final_report
+from experiments.run_pdk_delta_transfer import (
+    STRESS_HOLDOUT, STRESS_SLOTS, TARGET, development_frames, development_layout, final_report,
+)
 from experiments.run_serdes_seven import fingerprint, mean, paired_vs, rank, read
 from experiments.serdes_anchor_search import AnchorSearch, EARLY, SCHEDULES
-from experiments.serdes_phase_measure import BOUNDED_RX, PRIMARY_RX, PROBE_BITS, assess, d
+from experiments.serdes_phase_measure import BOUNDED_RX, MARGIN_MIN, PRIMARY_RX, PROBE_BITS, assess, d
 from experiments.collect_tx_deltas import domains, initial
 from experiments.tx_pdk_three_lane import cases_for
 
 
 def verify(folder, protocol, lock, data, domain):
     rx_policy = protocol.get("rx_policy", PRIMARY_RX)
+    stress_slots = set(protocol["holdout"].get("stress_slots", []))
+    if stress_slots and stress_slots != set(STRESS_HOLDOUT):
+        raise ValueError("Different held-out stress allocation")
     if d.file_hash(domain.model) != protocol["model_sha256"]:
         raise ValueError("Different target PDK model")
     if [(r["seed"], r["arm"]) for r in lock["runs"]] != [
@@ -45,8 +50,12 @@ def verify(folder, protocol, lock, data, domain):
         for visit in run["decisions"]:
             if visit["distance"] > visit["radius"] + 1e-12 or (arm == TARGET and any(visit["weights"])):
                 raise ValueError("Target-only source leakage or out-of-radius candidate")
-            if len(visit["weights"]) != 3 or any(not 0 <= w <= 1 for w in visit["weights"]):
+            if len(visit["weights"]) != (4 if stress_slots else 3) or any(
+                    not 0 <= w <= 1 for w in visit["weights"]):
                 raise ValueError("Invalid source mixture weights")
+            if stress_slots and (any(visit["weights"][:3]) or
+                                 (visit["weights"][3] and not visit["center_recovery"])):
+                raise ValueError("Source influenced a response outside center-lane recovery")
             weights[arm].append(visit["weights"])
         timing[arm].append(run["timing"])
     episodes = data["measurements"]
@@ -56,12 +65,16 @@ def verify(folder, protocol, lock, data, domain):
     ids = {p["seed"] for r in episodes for p in r["packets"]}
     if len(ids) != 112 or ids.intersection(dev_seeds):
         raise ValueError("Development and independent packets overlap")
-    seeds = {i: [p.seed for p in cases_for(domain, protocol["holdout"]["root"], i, 512)] for i in range(16)}
+    cases = {i: cases_for(domain, protocol["holdout"]["root"], i, 512, stress=i in stress_slots)
+             for i in range(16)}
     for r in episodes:
         frames = r["packets"]
         if ([p["bits"] for p in frames] != [64]*3+[512]*4 or
-                [p["seed"] for p in frames] != seeds[r["channel"]]):
+                [p["seed"] for p in frames] != [p.seed for p in cases[r["channel"]]]):
             raise ValueError("Unexpected held-out packet length or identity")
+        if stress_slots and any("invalid" not in frame and frame["correlated"] != case.correlated
+                                for frame, case in zip(frames, cases[r["channel"]])):
+            raise ValueError("Unexpected held-out correlation pattern")
         if any("invalid" in p for p in frames):
             actual = dict(all_pass=False, energy=None, reason="invalid_transient")
         else:
@@ -77,11 +90,11 @@ def verify(folder, protocol, lock, data, domain):
 def verify_bounded_development(folder, protocol, lock, data, domain):
     root = protocol["development"]["root"]
     indices = protocol["development"]["indices"]
-    stage_seeds = {}
-    for stage, bits, payloads in LANE_CASES:
-        suites = [cases_for(domain, root, index, bits) for index in indices]
-        stage_seeds[stage] = [(suite[i].seed, [p.seed for p in suite[:3]])
-                              for suite in suites for i in payloads]
+    layout = protocol["development"].get("layout", development_layout(root, indices))
+    stage_frames = development_frames(domain, layout)
+    stress_slots = tuple(i for i, (_, _, stress) in enumerate(layout) if stress)
+    if stress_slots and stress_slots != STRESS_SLOTS:
+        raise ValueError("Different development stress allocation")
 
     first_checks = {row["seed"]: row for row in lock["initial"]}
     selections = {m: {} for m in protocol["methods"]}
@@ -91,25 +104,38 @@ def verify_bounded_development(folder, protocol, lock, data, domain):
         run = read(folder / "runs" / f"{seed}-{arm}.json")
         trace, checks = run["trace"], run["validation"]
         first = first_checks[seed]
-        anchor = AnchorSearch(seed).validate(trace[:8], [])
+        optimizer = AnchorSearch(seed, stress_slots=stress_slots)
+        anchor = optimizer.validate(trace[:8], [])
         if (checks[0]["design"] != anchor or fingerprint(anchor) != first["design"] or
                 checks[0]["measurement"]["feasible"] != first["development_pass"]):
             raise ValueError("Initial long-check rule or common reference changed")
         selections[arm][seed] = [fingerprint(visit["design"]) for visit in trace[8:]]
+        if stress_slots:
+            long_checks = {c["after_search"]: c["measurement"] for c in checks}
+            for previous, decision in enumerate(run["decisions"], 8):
+                short = optimizer.response(trace[previous - 1]["measurement"]) if previous > 8 else None
+                long = optimizer.response(long_checks[previous]) if previous in long_checks else None
+                if decision["center_recovery"] != (optimizer.stress_failed(short) or optimizer.stress_failed(long)):
+                    raise ValueError("Recovery trigger differs from observed stress center margins")
         for stage, visits in (("search", trace), ("validation", checks)):
             for visit in visits:
                 packets = visit["measurement"]["packets"]
-                if len(packets) != len(stage_seeds[stage]):
+                if len(packets) != len(stage_frames[stage]):
                     raise ValueError("Missing measured development packet")
                 key = fingerprint(visit["design"])
-                for i, (p, (payload_seed, probe_seeds)) in enumerate(zip(packets, stage_seeds[stage])):
+                for i, (p, frames) in enumerate(zip(packets, stage_frames[stage])):
+                    payload, probe_seeds = frames[-1], [case.seed for case in frames[:3]]
                     path = folder / "dev" / stage / f"{key}-{i}.json"
                     files.add(path)
-                    if p != read(path) or p["design"] != visit["design"] or p["payload_seed"] != payload_seed:
+                    if p != read(path) or p["design"] != visit["design"] or p["payload_seed"] != payload.seed:
                         raise ValueError("Development packet provenance differs from its scored trial")
-                    if "invalid" not in p and (p["probe_seeds"] != probe_seeds or
-                                               p["training_bits_per_lane"] != len(probe_seeds) * PROBE_BITS):
+                    if "invalid" in p:
+                        continue
+                    if p["probe_seeds"] != probe_seeds or p["training_bits_per_lane"] != len(probe_seeds) * PROBE_BITS:
                         raise ValueError("Development packet used a different RX training budget")
+                    if stress_slots and (p["correlated"] != payload.correlated or
+                                         len(p["lane_margins"]) != 3 or min(p["lane_margins"]) != p["margin"]):
+                        raise ValueError("Recorded per-lane margin differs from scored stress packet")
     if (files != set((folder / "dev").glob("*/*.json")) or
             len(files) != data["physical_target_measurements"] or
             data["logical_target_measurements"] != 96 * len(lock["runs"])):
@@ -158,6 +184,29 @@ def phase_failure_diagnostics(episodes):
     return dict(sorted(channels.items()))
 
 
+def stress_diagnostics(folder, protocol, lock, data):
+    stress_slots = set(protocol["holdout"]["stress_slots"])
+    channels = {(r["design"], r["channel"]): r["measurement"] for r in data["measurements"]}
+    counters = {arm: dict(attempts=0, recovered=0, source_active=0, stress_passed=0,
+                          stress_complete=0, stress_total=0) for arm in protocol["methods"]}
+    for row in lock["runs"]:
+        arm, seed = row["arm"], row["seed"]
+        target = counters[arm]
+        scores = [channels[row["design"], i]["all_pass"] for i in stress_slots]
+        target["stress_passed"] += sum(scores)
+        target["stress_complete"] += all(scores)
+        target["stress_total"] += len(scores)
+        run = read(folder / "runs" / f"{seed}-{arm}.json")
+        for decision in run["decisions"]:
+            if not decision["center_recovery"]:
+                continue
+            target["attempts"] += 1
+            margin = decision["observed_stress_center_margin"]
+            target["recovered"] += margin is not None and margin >= MARGIN_MIN
+            target["source_active"] += decision["weights"][-1] > 0.
+    return counters
+
+
 def report(folder, models, output, gf):
     protocol, lock, data = [read(folder / name) for name in ("protocol.json", "locked.json", "summary.json")]
     domain = domains(gf)[protocol["domain"]]
@@ -188,10 +237,15 @@ def report(folder, models, output, gf):
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     bounded = protocol.get("rx_policy") == BOUNDED_RX
+    stress = bool(protocol["holdout"].get("stress_slots"))
     direct = bounded_comparisons(folder, protocol, lock, data, domain) if bounded else None
     phase_failures = phase_failure_diagnostics(data["measurements"]) if bounded else None
+    repairs = stress_diagnostics(folder, protocol, lock, data) if stress else None
     if bounded:
         lines[2] += " 개발과 독립 시험 모두 세 관측(16·32·48) 범위 안에서만 포물선 보정 코드를 선택했다."
+    if stress:
+        lines[0] = "# 교차 PDK SerDes 중앙 레인 누화 마진 복구"
+        lines[2] += " 개발 조건 두 개와 독립 채널 여덟 개를 높은 전송률·강한 결합 조건으로 구성했다."
     n = len(protocol["seeds"])
     for method, r in data["methods"].items():
         v = r["median_initial_energy_reduction"]
@@ -225,6 +279,17 @@ def report(folder, models, output, gf):
         lines += ["", "새 비교의 모든 방법에 첫 초기점 선택 규칙과 긴 검증 시점 8·13·18을 공통 적용했다. "
                   "전이 방법의 차이는 전체 전략에 해당하며, 대조 손실 자체의 효과는 같은 그래프 모델을 "
                   "사용한 회귀 버전과의 대응 비교가 필요하다."]
+        if stress:
+            lines += ["", "## 중앙 레인 복구와 독립 스트레스 조건", "",
+                      "| 방법 | 복구 제안 | 중앙 마진 회복 | 양의 소스 가중치 | 스트레스 채널 통과 | "
+                      "스트레스 8채널 모두 통과 |",
+                      "|---|---:|---:|---:|---:|---:|"]
+            for arm, r in repairs.items():
+                lines.append(f"| {arm} | {r['attempts']} | {r['recovered']}/{r['attempts']} | "
+                             f"{r['source_active']}/{r['attempts']} | {r['stress_passed']}/{r['stress_total']} | "
+                             f"{r['stress_complete']}/{n} |")
+            lines += ["", "실패 후 제안한 후보가 짧은 스트레스 검사에서 중앙 마진 0.08 V/VDD에 도달하면 "
+                      "회복으로 센다. 독립 채널 통과에는 오버슈트와 비트 오류를 포함한 모든 기준을 적용한다."]
         if phase_failures:
             lines += ["", "## 독립 검증에서 실패한 채널", "",
                       f"독립 패킷의 저장 파형을 코드 {CODES[0]}–{CODES[-1]} 전체에서 재채점했다. "
@@ -247,7 +312,8 @@ def report(folder, models, output, gf):
     for name, r in validation.items():
         lines.append(f"| {name} | {r['epoch']} | {r['false_pass_rate']:.4f} | {r['mse']:.4f} | "
                      f"{r['top_pick_pass_rate']:.4f} |")
-    lines += ["", "| 모델 | 제안 수 | 평균 소스 가중치 (에너지 / 마진 / 오버슈트) |",
+    response_labels = "에너지 / 마진 / 오버슈트 / 중앙 마진" if stress else "에너지 / 마진 / 오버슈트"
+    lines += ["", f"| 모델 | 제안 수 | 평균 소스 가중치 ({response_labels}) |",
               "|---|---:|---|"]
     for mode, values in weights.items():
         averages = " / ".join(f"{mean(column):.3f}" for column in zip(*values))
@@ -265,6 +331,8 @@ def report(folder, models, output, gf):
         comparison["all_pairs"] = direct
         comparison["phase_failures"] = phase_failures
         comparison["initial_reference"] = data["initial_reference"]
+    if stress:
+        comparison["stress"] = repairs
     d.write_json(output / "comparison.json", comparison)
 
 
