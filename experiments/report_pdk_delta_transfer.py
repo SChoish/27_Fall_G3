@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 
+from experiments.analyze_phase_feedback import CODES, score
 from experiments.report_serdes_seven import fmt
 from experiments.run_pdk_delta_transfer import LANE_CASES, TARGET, final_report
 from experiments.run_serdes_seven import fingerprint, mean, paired_vs, rank, read
@@ -136,6 +137,27 @@ def bounded_comparisons(folder, protocol, lock, data, domain):
     return comparisons
 
 
+def phase_failure_diagnostics(episodes):
+    channels = {}
+    for row in episodes:
+        observed = row["measurement"]
+        if observed["all_pass"]:
+            continue
+        channel = channels.setdefault(row["channel"], dict(failures=0, invalid=0, recoverable=0,
+                                                           best_worst_margin=None))
+        channel["failures"] += 1
+        if "reason" in observed:
+            channel["invalid"] += 1
+            continue
+        payload = {"validation": row["packets"][3:]}
+        fixed_scores = [score(payload, i) for i in range(len(CODES))]
+        best = max(r["margin"] for r in fixed_scores)
+        previous = channel["best_worst_margin"]
+        channel["best_worst_margin"] = best if previous is None else max(previous, best)
+        channel["recoverable"] += any(r["all_pass"] for r in fixed_scores)
+    return dict(sorted(channels.items()))
+
+
 def report(folder, models, output, gf):
     protocol, lock, data = [read(folder / name) for name in ("protocol.json", "locked.json", "summary.json")]
     domain = domains(gf)[protocol["domain"]]
@@ -167,6 +189,7 @@ def report(folder, models, output, gf):
     ]
     bounded = protocol.get("rx_policy") == BOUNDED_RX
     direct = bounded_comparisons(folder, protocol, lock, data, domain) if bounded else None
+    phase_failures = phase_failure_diagnostics(data["measurements"]) if bounded else None
     if bounded:
         lines[2] += " 개발과 독립 시험 모두 세 관측(16·32·48) 범위 안에서만 포물선 보정 코드를 선택했다."
     n = len(protocol["seeds"])
@@ -197,6 +220,18 @@ def report(folder, models, output, gf):
         lines += ["", "새 비교의 모든 방법에 첫 초기점 선택 규칙과 긴 검증 시점 8·13·18을 공통 적용했다. "
                   "전이 방법의 차이는 전체 전략에 해당하며, 대조 손실 자체의 효과는 같은 그래프 모델을 "
                   "사용한 회귀 버전과의 대응 비교가 필요하다."]
+        if phase_failures:
+            lines += ["", "## 독립 검증에서 실패한 채널", "",
+                      f"독립 패킷의 저장 파형을 코드 {CODES[0]}–{CODES[-1]} 전체에서 재채점했다. "
+                      "각 설계·채널에 한 코드를 고정해 네 512비트 페이로드에 적용했다. "
+                      "최고 마진은 실패 설계와 위상 코드 중에서 가장 높은 최악 레인·패킷 마진이다. "
+                      "이 사후 진단에는 독립 페이로드를 사용했다.", "",
+                      "| 채널 인덱스 | 실패 설계 | 유효 파형 | 다른 고정 코드로 통과 가능 | 최고 마진 (V/VDD) |",
+                      "|---:|---:|---:|---:|---:|"]
+            for index, r in phase_failures.items():
+                valid = r["failures"] - r["invalid"]
+                lines.append(f"| {index} | {r['failures']} | {valid} | {r['recoverable']} | "
+                             f"{fmt(r['best_worst_margin'])} |")
     else:
         lines += ["", "| 타깃 전용 대비 | 완전 통과 쌍 | 평균 Δ TX pJ/bit |", "|---|---:|---:|"]
         for r in rows:
@@ -223,6 +258,7 @@ def report(folder, models, output, gf):
                       summary_sha256=d.file_hash(folder / "summary.json"))
     if bounded:
         comparison["all_pairs"] = direct
+        comparison["phase_failures"] = phase_failures
     d.write_json(output / "comparison.json", comparison)
 
 
