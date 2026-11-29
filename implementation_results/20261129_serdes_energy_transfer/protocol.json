@@ -1,0 +1,40 @@
+{
+  "claim_id": "G3_3LANE_SERDES_ENERGY_TRANSFER_BO_96",
+  "mathematics": {
+    "assertion_tested": "Compare constrained BO with and without energy-only source transfer under the same initialization, target budget, short/long validation schedule and independent channel panel. Measure full quality qualification and paired TX payload energy.",
+    "coefficient_domain": "ngspice-44.2 floating-point PTM 45 nm model with 108 MOS, capacitively coupled synthetic RC/RLC channels and behavioral RX",
+    "conventions": "Each method uses eight common initial designs, 18 short designs across four cases and three long validation candidates across eight cases. Only the mean prediction of log TX energy may use transfer. The source weight uses three-fold held-out target prediction error and the source model is trained on energy labels only. All candidates use the same three-probe quadratic RX calibration at codes 16, 32 and 48 with 64 bits per probe. After the selected TXs are frozen, every lane of four independent 512-bit packets must meet aperture margin >= 0.08 V/VDD, zero center errors, and overshoot <= 0.20 VDD per holdout channel.",
+    "inputs": [
+      "Remote implementation revision 1b0435e0955544ea2d5307cb59c6725ec1c1993a",
+      "Pinned existing 3-lane development-channel bank and four fixed development channels",
+      "Frozen draw of 50 two-lane source designs, with four previously measured cases per design"
+    ],
+    "bounds": {
+      "search_seeds": 5,
+      "methods": 2,
+      "target_development_transients_per_seed_method": 96,
+      "two_lane_source_transients_for_transfer": 200,
+      "independent_RC_channels": 8,
+      "independent_RLC_channels": 8,
+      "training_bits_per_lane": 192,
+      "payload_bits_per_validation_packet": 512
+    },
+    "non_claims": [
+      "The five optimizer seeds share the same 16 synthetic held-out channels; seed-channel combinations are repeated measurements.",
+      "TX payload energy excludes RX circuit and calibration logic power.",
+      "Results concern the selected PTM model, source archive and channel panel."
+    ]
+  },
+  "software": [
+    {"name": "CPython", "version": "3.10.18"},
+    {"name": "ngspice", "version": "44.2"},
+    {"name": "NumPy", "version": "2.2.6"},
+    {"name": "SciPy", "version": "1.15.3"},
+    {"name": "PyTorch", "version": "2.7.1+cu126"}
+  ],
+  "randomness": {
+    "used": true,
+    "generator": "NumPy default_rng and SeedSequence",
+    "seed": "search 41, 42, 43, 44, 45; source selection 49050; development channels 49101; independent validation 49119"
+  }
+}
