@@ -3,10 +3,10 @@ import argparse
 from pathlib import Path
 
 from experiments.report_serdes_seven import fmt
-from experiments.run_pdk_delta_transfer import TARGET, final_report
-from experiments.run_serdes_seven import mean, rank, read
-from experiments.serdes_anchor_search import EARLY, SCHEDULES
-from experiments.serdes_phase_measure import BOUNDED_RX, PRIMARY_RX, assess, d
+from experiments.run_pdk_delta_transfer import LANE_CASES, TARGET, final_report
+from experiments.run_serdes_seven import fingerprint, mean, paired_vs, rank, read
+from experiments.serdes_anchor_search import AnchorSearch, EARLY, SCHEDULES
+from experiments.serdes_phase_measure import BOUNDED_RX, PRIMARY_RX, PROBE_BITS, assess, d
 from experiments.collect_tx_deltas import domains, initial
 from experiments.tx_pdk_three_lane import cases_for
 
@@ -73,6 +73,69 @@ def verify(folder, protocol, lock, data, domain):
     return timing, weights
 
 
+def verify_bounded_development(folder, protocol, lock, data, domain):
+    root = protocol["development"]["root"]
+    indices = protocol["development"]["indices"]
+    stage_seeds = {}
+    for stage, bits, payloads in LANE_CASES:
+        suites = [cases_for(domain, root, index, bits) for index in indices]
+        stage_seeds[stage] = [(suite[i].seed, [p.seed for p in suite[:3]])
+                              for suite in suites for i in payloads]
+
+    first_checks = {row["seed"]: row for row in lock["initial"]}
+    selections = {m: {} for m in protocol["methods"]}
+    files = set()
+    for row in lock["runs"]:
+        seed, arm = row["seed"], row["arm"]
+        run = read(folder / "runs" / f"{seed}-{arm}.json")
+        trace, checks = run["trace"], run["validation"]
+        first = first_checks[seed]
+        anchor = AnchorSearch(seed).validate(trace[:8], [])
+        if (checks[0]["design"] != anchor or fingerprint(anchor) != first["design"] or
+                checks[0]["measurement"]["feasible"] != first["development_pass"]):
+            raise ValueError("Initial long-check rule or common reference changed")
+        selections[arm][seed] = [fingerprint(visit["design"]) for visit in trace[8:]]
+        for stage, visits in (("search", trace), ("validation", checks)):
+            for visit in visits:
+                packets = visit["measurement"]["packets"]
+                if len(packets) != len(stage_seeds[stage]):
+                    raise ValueError("Missing measured development packet")
+                key = fingerprint(visit["design"])
+                for i, (p, (payload_seed, probe_seeds)) in enumerate(zip(packets, stage_seeds[stage])):
+                    path = folder / "dev" / stage / f"{key}-{i}.json"
+                    files.add(path)
+                    if p != read(path) or p["design"] != visit["design"] or p["payload_seed"] != payload_seed:
+                        raise ValueError("Development packet provenance differs from its scored trial")
+                    if "invalid" not in p and (p["probe_seeds"] != probe_seeds or
+                                               p["training_bits_per_lane"] != len(probe_seeds) * PROBE_BITS):
+                        raise ValueError("Development packet used a different RX training budget")
+    if (files != set((folder / "dev").glob("*/*.json")) or
+            len(files) != data["physical_target_measurements"] or
+            data["logical_target_measurements"] != 96 * len(lock["runs"])):
+        raise ValueError("Development SPICE accounting differs from its raw records")
+    return selections
+
+
+def bounded_comparisons(folder, protocol, lock, data, domain):
+    selections = verify_bounded_development(folder, protocol, lock, data, domain)
+    methods, seeds = protocol["methods"], protocol["seeds"]
+    finals = {(r["arm"], r["seed"]): r["design"] for r in lock["runs"]}
+    comparisons = []
+    for i, reference in enumerate(methods[:-1]):
+        paired = paired_vs(data["per_seed"], reference)
+        for method in methods[i + 1:]:
+            pairs = paired[method]
+            deltas = [p["delta_tx_pj_bit"] for p in pairs if p["delta_tx_pj_bit"] is not None]
+            comparisons.append(dict(
+                reference=reference, method=method, qualified_pairs=len(deltas), mean_delta=mean(deltas),
+                same_final=sum(finals[reference, seed] == finals[method, seed] for seed in seeds),
+                changed_proposals=sum(a != b for seed in seeds
+                                      for a, b in zip(selections[reference][seed], selections[method][seed])),
+                pairs=pairs,
+            ))
+    return comparisons
+
+
 def report(folder, models, output, gf):
     protocol, lock, data = [read(folder / name) for name in ("protocol.json", "locked.json", "summary.json")]
     domain = domains(gf)[protocol["domain"]]
@@ -102,7 +165,9 @@ def report(folder, models, output, gf):
         "초기 참조와 적격 쌍 | 참조 대비 TX 절감 중앙값 |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
-    if protocol.get("rx_policy") == BOUNDED_RX:
+    bounded = protocol.get("rx_policy") == BOUNDED_RX
+    direct = bounded_comparisons(folder, protocol, lock, data, domain) if bounded else None
+    if bounded:
         lines[2] += " 개발과 독립 시험 모두 세 관측(16·32·48) 범위 안에서만 포물선 보정 코드를 선택했다."
     n = len(protocol["seeds"])
     for method, r in data["methods"].items():
@@ -115,9 +180,27 @@ def report(folder, models, output, gf):
     for method, pairs in data["paired_vs_target"].items():
         deltas = [r["delta_tx_pj_bit"] for r in pairs if r["delta_tx_pj_bit"] is not None]
         rows.append(dict(method=method, qualified_pairs=len(deltas), mean_delta=mean(deltas)))
-    lines += ["", "| 타깃 전용 대비 | 완전 통과 쌍 | 평균 Δ TX pJ/bit |", "|---|---:|---:|"]
-    for r in rows:
-        lines.append(f"| {r['method']} | {r['qualified_pairs']}/{n} | {fmt(r['mean_delta'], sign=True)} |")
+    if bounded:
+        lines += ["", "| 방법 | 비교 기준 | 완전 통과 쌍 | 평균 Δ TX pJ/bit | 바뀐 제안 | 동일 최종 TX |",
+                  "|---|---|---:|---:|---:|---:|"]
+        for r in direct:
+            lines.append(f"| {r['method']} | {r['reference']} | {r['qualified_pairs']}/{n} | "
+                         f"{fmt(r['mean_delta'], sign=True)} | {r['changed_proposals']}/{10*n} | "
+                         f"{r['same_final']}/{n} |")
+        lines += ["", "각 쌍의 에너지 차이는 두 방법이 모두 완전 통과한 seed에서 계산했다. "
+                  "제안 차이는 동일 seed의 같은 순번에서 치수가 달라진 횟수다.", "",
+                  "| seed | 방법 | 긴 검증 통과 | 독립 채널 통과 | 독립 TX pJ/bit |",
+                  "|---:|---|---:|---:|---:|"]
+        for r in data["per_seed"]:
+            dev = "통과" if r["development_pass"] else "실패"
+            lines.append(f"| {r['seed']} | {r['arm']} | {dev} | {r['passed']}/16 | {fmt(r['tx_pj_bit'])} |")
+        lines += ["", "새 비교의 모든 방법에 첫 초기점 선택 규칙과 긴 검증 시점 8·13·18을 공통 적용했다. "
+                  "전이 방법의 차이는 전체 전략에 해당하며, 대조 손실 자체의 효과는 같은 그래프 모델을 "
+                  "사용한 회귀 버전과의 대응 비교가 필요하다."]
+    else:
+        lines += ["", "| 타깃 전용 대비 | 완전 통과 쌍 | 평균 Δ TX pJ/bit |", "|---|---:|---:|"]
+        for r in rows:
+            lines.append(f"| {r['method']} | {r['qualified_pairs']}/{n} | {fmt(r['mean_delta'], sign=True)} |")
     lines += ["", "## 소스 검증과 실측 비용", "",
               "| 모델 | 선택 epoch | 거짓 합격 비율 | 표준화 변화량 MSE | 선택 후보 실제 통과율 |",
               "|---|---:|---:|---:|---:|"]
@@ -135,9 +218,12 @@ def report(folder, models, output, gf):
               "TX pJ/bit는 페이로드 중 적분한 공급 에너지다. 같은 독립 16채널을 모든 seed가 공유한다.", ""]
     output.mkdir(parents=True, exist_ok=True)
     (output / "RESULTS_KO.md").write_text("\n".join(lines))
-    d.write_json(output / "comparison.json", dict(methods=data["methods"], paired=rows,
-                 validation=validation, per_seed=data["per_seed"], timing=timing, weights=weights,
-                 summary_sha256=d.file_hash(folder / "summary.json")))
+    comparison = dict(methods=data["methods"], paired=rows, validation=validation,
+                      per_seed=data["per_seed"], timing=timing, weights=weights,
+                      summary_sha256=d.file_hash(folder / "summary.json"))
+    if bounded:
+        comparison["all_pairs"] = direct
+    d.write_json(output / "comparison.json", comparison)
 
 
 if __name__ == "__main__":

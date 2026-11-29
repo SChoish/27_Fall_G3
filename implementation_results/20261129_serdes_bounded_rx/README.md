@@ -6,7 +6,7 @@
 
 ## 개발부터 범위를 제한한 새 비교
 
-`quadratic_bounded`는 탐색의 64비트 페이로드, 긴 개발 검증의 128비트 페이로드와 독립 512비트 페이로드를 모두 같은 방식으로 채점한다. 관측은 레인당 64비트씩 세 번이다. 위상은 관측 범위의 기존 4단위 코드 중 하나로 정한다. 타깃 전용, 집합 MLP, 대조학습 모두 같은 초기 설계 8개, 타깃 SPICE 96회, 공통 개발 채널, 8·13·18번째 긴 검증 일정을 쓴다. 첫 긴 검증은 짧은 검사를 통과한 초기 설계 중 저에너지 순으로 선택한다. 검증 일정과 초기점 선택 규칙은 이 비교에서 공통으로 고정한다.
+`quadratic_bounded`는 탐색의 64비트 페이로드, 긴 개발 검증의 128비트 페이로드와 독립 512비트 페이로드를 모두 같은 방식으로 채점한다. 관측은 레인당 64비트씩 세 번이다. 위상은 관측 범위의 기존 4단위 코드 중 하나로 정한다. 세 방법은 같은 초기 설계 8개와 공통 개발 채널을 사용한다. 방법당 seed마다 짧은 평가 18점에 SPICE 72회, 긴 검증 3점에 24회를 배정한다. 개발 단계의 각 SPICE 실행에는 훈련 프레임 3개와 페이로드 1개가 들어간다. 첫 긴 검증은 짧은 검사를 통과한 초기 설계 중 패킷 TX 에너지의 기하평균이 가장 낮은 설계를 선택한다. 초기점 선택 규칙과 긴 검증 시점 8·13·18은 공통으로 고정한다.
 
 저장소 루트에서 기존 SKY130 모델과 GF180 모델을 준비한다. ngspice가 PATH에 없다면 `NGSPICE_BIN`을 지정한다.
 
@@ -26,3 +26,14 @@ python -m experiments.run_pdk_delta_transfer --domain gf180_split \
 ```
 
 학습 모델은 기존 SKY130 소스 체크포인트를 재사용한다. 새 SPICE는 타깃과 새 독립 채널 측정에 사용한다.
+
+## 측정 결과 재집계
+
+위 명령이 생성한 개발·독립 원시 기록의 범위, 초기점, RX 훈련 예산과 대응 설계를 검사하고 한국어 보고서와 JSON을 만든다. 저장소 루트에서 위와 동일한 `model_root`를 사용한다.
+
+```bash
+python -m experiments.report_pdk_delta_transfer \
+  --run campaigns/serdes_gf_split_bounded \
+  --models "$model_root/campaigns/serdes_source_sky_base_deeper" \
+  --gf-model "$model_root/gf180_tt.spice" --output campaigns/serdes_gf_split_report
+```
