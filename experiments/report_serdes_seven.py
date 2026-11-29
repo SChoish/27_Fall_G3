@@ -52,7 +52,7 @@ def audit(data, protocol, locks):
     if [(s["seed"], s["arm"]) for s in data["per_seed"]] != [(s, a) for s in seeds for a in arms]:
         raise ValueError("Missing paired search seed/method")
     source = protocol["source"]
-    if len(set(source["indices"])) != len(source["indices"]) or (
+    if source is not None and (len(set(source["indices"])) != len(source["indices"]) or
             len(source["indices"]) * source["measurements_per_design"] != 200):
         raise ValueError("Wrong source panel size or design duplication")
     return episodes

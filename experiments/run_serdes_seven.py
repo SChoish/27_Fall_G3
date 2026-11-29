@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 from threading import Lock
+from time import perf_counter
 
 import numpy as np
 import scipy
@@ -139,6 +140,8 @@ def run_arm(folder, seed, arm, meter, models, source_response=None, energy_sourc
     path = folder / f"{seed}-{arm}.json"
     if path.exists():
         return read(path)
+    started = perf_counter()
+    proposal_time = selection_time = 0.
     start = init(seed)
     if len(start) != INITIAL_COUNT:
         raise ValueError("Unexpected common initial design count")
@@ -164,7 +167,9 @@ def run_arm(folder, seed, arm, meter, models, source_response=None, energy_sourc
             design = start[step].tolist()
             point = np.clip(d.encode(design), 0, 1)
         else:
+            began = perf_counter()
             point = optimizer.ask(trace, checks) if interleaved else optimizer.ask()
+            proposal_time += perf_counter() - began
             design = d.decode(point).tolist()
         measured = meter.evaluate("search", design)
         trace.append(dict(design=design, point=point.tolist(), measurement=measured))
@@ -175,7 +180,9 @@ def run_arm(folder, seed, arm, meter, models, source_response=None, energy_sourc
                 elif arm in DIRECTION_METHODS:
                     optimizer.observe(trace)
             if len(trace) in schedule:
+                began = perf_counter()
                 candidate = optimizer.validate(trace, checks)
+                selection_time += perf_counter() - began
                 validation = meter.evaluate("validation", candidate)
                 checks.append(dict(design=candidate, measurement=validation, after_search=step + 1))
                 if anchor_search:
@@ -184,10 +191,12 @@ def run_arm(folder, seed, arm, meter, models, source_response=None, energy_sourc
             optimizer.observe(point, measured["labels"])
 
     if not interleaved:
+        began = perf_counter()
         ordered = sorted(trace, key=rank)
         slack = min(trace, key=slack_rank)
         shortlist = list(dict.fromkeys(tuple(row["design"]) for row in [*ordered[:2], slack, *ordered]))
         shortlist = [list(vec) for vec in shortlist[:SHORTLIST]]
+        selection_time += perf_counter() - began
         checks = [dict(design=x, measurement=meter.evaluate("validation", x)) for x in shortlist]
     selected = min(checks, key=rank)
     accounting = dict(search=sum(len(r["measurement"]["packets"]) for r in trace),
@@ -196,6 +205,8 @@ def run_arm(folder, seed, arm, meter, models, source_response=None, energy_sourc
         raise ValueError(f"Budget differs for {seed} {arm}: {accounting}")
     result = dict(seed=seed, arm=arm, trace=trace, validation=checks, selected=selected,
                   decisions=optimizer.decisions, target_calls=accounting, source_calls=SOURCE_CALLS[arm])
+    result["timing"] = dict(proposals_seconds=proposal_time, shortlist_seconds=selection_time,
+                            wall_seconds=perf_counter() - started)
     d.write_json(path, result)
     print(f"{seed} {arm} locked dev_pass={selected['measurement']['feasible']} "
           f"energy={selected['measurement'].get('energy')}", flush=True)

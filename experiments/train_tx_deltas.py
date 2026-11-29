@@ -2,6 +2,7 @@
 import argparse
 from collections import defaultdict
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,8 @@ NEUTRAL = np.array([np.log(1.005), .002 / .08])
 
 def orient(examples):
     flipped = [dict(row, a=row["b"], b=row["a"], base=row["end"], end=row["base"],
-                    delta=(-np.array(row["delta"])).tolist(), a_pass=row["b_pass"], b_pass=row["a_pass"])
+                    delta=(-np.array(row["delta"])).tolist(), a_pass=row["b_pass"], b_pass=row["a_pass"],
+                    **({"errors": row["errors"][::-1]} if "errors" in row else {}))
                for row in examples]
     return [*examples, *flipped]
 
@@ -209,6 +211,8 @@ def main():
     p.add_argument("--seed", type=int, default=46111)
     p.add_argument("--epochs", type=int, default=100)
     args = p.parse_args()
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    torch.use_deterministic_algorithms(True)
     torch.set_num_threads(1)
     protocol_path, dataset_path = args.dataset / "protocol.json", args.dataset / "dataset.json"
     protocol, data = [json.loads(f.read_text()) for f in (protocol_path, dataset_path)]
@@ -220,11 +224,15 @@ def main():
     configured = domains(args.gf_model)
     training, validation = prepare(data["examples"], protocol, args)
     source_train, source_dev = [sorted(set(r["domain"] for r in g)) for g in (training, validation)]
+    code = (Path(__file__), Path(__file__).with_name("tx_delta_graph.py"),
+            Path(__file__).with_name("tx_pdk_three_lane.py"))
     meta = dict(seed=args.seed, data_sha256=d.file_hash(dataset_path), train_domains=source_train,
                 validation_domains=source_dev, domain_holdout=args.holdout_domain, forbid=args.forbid_domain,
                 source_transients=sum(data["physical_source_measurements"][name]
                                       for name in set(source_train + source_dev)),
-                torch=torch.__version__, device=args.device, epochs=args.epochs, modes=args.modes)
+                torch=torch.__version__, device=args.device, epochs=args.epochs, modes=args.modes,
+                training_pairs=len(training), validation_pairs=len(validation),
+                code_sha256={f.name: d.file_hash(f) for f in code})
     d.write_json(args.output / "protocol.json", meta)
     training = GraphExamples(orient(training), protocol, configured)
     validation = GraphExamples(validation, protocol, configured)
