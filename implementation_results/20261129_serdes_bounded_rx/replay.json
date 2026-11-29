@@ -192,7 +192,44 @@
           "newly_failed": []
         }
       ]
-    }
+    },
+    "initial_rule_choices": [
+      {
+        "seed": 71,
+        "actual": 4,
+        "max_slack": 4,
+        "same": true,
+        "old_long_pass": true
+      },
+      {
+        "seed": 72,
+        "actual": 4,
+        "max_slack": 4,
+        "same": true,
+        "old_long_pass": true
+      },
+      {
+        "seed": 73,
+        "actual": 4,
+        "max_slack": 4,
+        "same": true,
+        "old_long_pass": true
+      },
+      {
+        "seed": 74,
+        "actual": 5,
+        "max_slack": 4,
+        "same": false,
+        "old_long_pass": true
+      },
+      {
+        "seed": 75,
+        "actual": 4,
+        "max_slack": 4,
+        "same": true,
+        "old_long_pass": true
+      }
+    ]
   },
   "gf180": {
     "methods": {
@@ -579,6 +616,43 @@
         "proposals_changed": 8,
         "final_identical": false
       }
-    }
+    },
+    "initial_rule_choices": [
+      {
+        "seed": 81,
+        "actual": 2,
+        "max_slack": 5,
+        "same": false,
+        "old_long_pass": null
+      },
+      {
+        "seed": 82,
+        "actual": 2,
+        "max_slack": 3,
+        "same": false,
+        "old_long_pass": null
+      },
+      {
+        "seed": 83,
+        "actual": 7,
+        "max_slack": 3,
+        "same": false,
+        "old_long_pass": null
+      },
+      {
+        "seed": 84,
+        "actual": 2,
+        "max_slack": 3,
+        "same": false,
+        "old_long_pass": null
+      },
+      {
+        "seed": 85,
+        "actual": 2,
+        "max_slack": 3,
+        "same": false,
+        "old_long_pass": null
+      }
+    ]
   }
 }

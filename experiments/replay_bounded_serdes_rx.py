@@ -5,6 +5,7 @@ from pathlib import Path
 from experiments.report_serdes_seven import fmt
 from experiments.run_pdk_delta_transfer import TARGET
 from experiments.run_serdes_seven import d, mean, read
+from experiments.serdes_anchor_search import EARLY, responses
 from experiments.serdes_phase_measure import BOUNDED_RX, PRIMARY_RX, QUADRATIC_RX_POLICIES, assess
 
 
@@ -52,8 +53,9 @@ def evaluate(folder, pdk):
                    if r["seed"] in base and r["bounded"] and base[r["seed"]]["bounded"]]
         comparisons[m] = dict(legacy=sum(r["legacy"] for r in rows), bounded=sum(r["bounded"] for r in rows),
                               common=len(changes), delta=mean(changes))
+    initial = initial_rule_choices(folder, TARGET if pdk else EARLY, results[TARGET if pdk else EARLY])
     if not pdk:
-        return dict(methods=comparisons, per_seed=results)
+        return dict(methods=comparisons, per_seed=results, initial_rule_choices=initial)
     motions = {}
     for r in results["contrast"]:
         seed = r["seed"]
@@ -62,7 +64,31 @@ def evaluate(folder, pdk):
         a, b = [x["trace"][8:] for x in (original, transfer)]
         motions[seed] = dict(proposals_changed=sum(x["design"] != y["design"] for x, y in zip(a, b)),
                              final_identical=r["design"] == base[seed]["design"])
-    return dict(methods=comparisons, per_seed=results, contrast_motion=motions)
+    return dict(methods=comparisons, per_seed=results, contrast_motion=motions, initial_rule_choices=initial)
+
+
+def initial_rule_choices(folder, method, seeds):
+    """Apply the alternative rule to the same already measured first eight points."""
+    runs = [read(path) for path in (folder / "runs").glob("*.json")]
+    measured = {tuple(c["design"]): c["measurement"] for run in runs for c in run["validation"]}
+    result = []
+    for row in seeds:
+        seed = row["seed"]
+        run = read(folder / "runs" / f"{seed}-{method}.json")
+        points = run["trace"][:8]
+        first = run["validation"][0]["design"]
+        eligible = [(i, r) for i, r in enumerate(points, 1) if r["measurement"]["feasible"]]
+        if not eligible:
+            eligible = [(i, r) for i, r in enumerate(points, 1) if r["measurement"]["labels"] is not None]
+        def key(item):
+            y = responses(item[1]["measurement"])
+            return -min(y[1:]), y[0]
+        index, alternative = min(eligible, key=key)
+        outcome = measured.get(tuple(alternative["design"]))
+        result.append(dict(seed=seed, actual=next(i for i, x in enumerate(points, 1) if x["design"] == first),
+                           max_slack=index, same=first == alternative["design"],
+                           old_long_pass=None if outcome is None else outcome["feasible"]))
+    return result
 
 
 def report(ptm, pdk, out):
@@ -86,6 +112,17 @@ def report(ptm, pdk, out):
     lines += ["", f"GF180 타깃 전용과 대조학습에서 회복된 {len(recovered)}건의 기존 코드는 "
               f"{', '.join(map(str, codes))}이었다. 대조학습은 초기 이후 제안 {changed}/50개를 바꿨고, "
               f"최종 TX는 {same}/5 seed가 같았다.", ""]
+    lines += ["## 기존 초기 선택 규칙 대조", "",
+              "기존 짧은 실측 8점에서 최악 정규화 품질 여유를 최대로 하는 초기점과 실제로 고른 초기점을 대조했다.", "",
+              "| 모델 | 두 규칙이 같은 초기점을 고른 seed | 다른 초기점의 기존 긴 실측 |",
+              "|---|---:|---:|"]
+    for domain, panel in old.items():
+        rows = panel["initial_rule_choices"]
+        same = sum(r["same"] for r in rows)
+        measured = sum(not r["same"] and r["old_long_pass"] is not None for r in rows)
+        lines.append(f"| {domain} | {same}/{len(rows)} | {measured}/{len(rows)-same} |")
+    lines += ["", "이 대조는 후보 정체와 보관한 긴 실측의 범위를 보여준다. "
+              "새 일정 비교는 첫 긴 검증 시점과 초기점 선택 규칙을 각각 고정한 대응 설계가 필요하다.", ""]
     out.mkdir(parents=True, exist_ok=True)
     (out / "REPLAY_KO.md").write_text("\n".join(lines))
     d.write_json(out / "replay.json", old)
