@@ -1,5 +1,7 @@
 # 중앙 레인 변화량 전이의 68회·96회 검증
 
+[새 독립 패널 결과](RESULTS_KO.md) · [비교 JSON](comparison.json) · [타깃 원시 측정](target_raw.tar.gz) · [소스 실측과 모델](source_raw.tar.gz)
+
 [타깃 전용의 68회·96회 결과](BASELINE_KO.md) · [68회 검증 원시 기록](prefix_raw.tar.gz)
 
 [소스 실측 계약](source_protocol.json) · [타깃 비교 계약](target_protocol.json) · [이전 누화 복구 결과](../20261129_serdes_crosstalk_recovery/RESULTS_KO.md)
@@ -37,4 +39,17 @@ python -m experiments.run_pdk_delta_transfer --domain gf180_split --gf-model "$m
 python -m experiments.report_pdk_delta_transfer --gf-model "$model/gf180_tt.spice" \
   --models campaigns/serdes_center_models --run campaigns/serdes_gf_early_center \
   --output campaigns/serdes_early_center_report
+```
+
+## 보관한 결과 재집계
+
+```bash
+results=implementation_results/20261129_serdes_early_center
+replay=$(mktemp -d)
+tar -xzf "$results/source_raw.tar.gz" -C "$replay"
+tar -xzf "$results/target_raw.tar.gz" -C "$replay"
+gzip -dc third_party/gf180_serdes/gf180_tt.spice.gz > "$replay/gf180_tt.spice"
+python -m experiments.report_pdk_delta_transfer --gf-model "$replay/gf180_tt.spice" \\
+  --models "$replay/campaigns/serdes_center_source_job/models" \\
+  --run "$replay/campaigns/serdes_gf_early_center" --output "$replay/report"
 ```
