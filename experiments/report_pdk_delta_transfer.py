@@ -217,6 +217,11 @@ def report(folder, models, output, gf):
         for r in data["per_seed"]:
             dev = "통과" if r["development_pass"] else "실패"
             lines.append(f"| {r['seed']} | {r['arm']} | {dev} | {r['passed']}/16 | {fmt(r['tx_pj_bit'])} |")
+        references = data["initial_reference"]
+        distinct = len({r["design"] for r in references})
+        qualified = sum(r["development_pass"] and r["all_pass"] for r in references)
+        lines += ["", f"첫 긴 검증의 참조 TX는 {n}개 seed에서 {distinct}종이었다. "
+                  f"이 참조는 {qualified}/{n}개 seed에서 개발과 독립 채널을 모두 통과했다."]
         lines += ["", "새 비교의 모든 방법에 첫 초기점 선택 규칙과 긴 검증 시점 8·13·18을 공통 적용했다. "
                   "전이 방법의 차이는 전체 전략에 해당하며, 대조 손실 자체의 효과는 같은 그래프 모델을 "
                   "사용한 회귀 버전과의 대응 비교가 필요하다."]
@@ -259,6 +264,7 @@ def report(folder, models, output, gf):
     if bounded:
         comparison["all_pairs"] = direct
         comparison["phase_failures"] = phase_failures
+        comparison["initial_reference"] = data["initial_reference"]
     d.write_json(output / "comparison.json", comparison)
 
 

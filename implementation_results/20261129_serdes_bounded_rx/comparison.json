@@ -1175,5 +1175,47 @@
       "recoverable": 0,
       "best_worst_margin": 0.07440733886599415
     }
-  }
+  },
+  "initial_reference": [
+    {
+      "seed": 91,
+      "design": "ae7579fe4779392607be5d840ed084d2f4119ba711fc25a488f8bb1a15ff636f",
+      "development_pass": true,
+      "passed": 16,
+      "all_pass": true,
+      "tx_pj_bit": 2.316535215059357
+    },
+    {
+      "seed": 92,
+      "design": "ae7579fe4779392607be5d840ed084d2f4119ba711fc25a488f8bb1a15ff636f",
+      "development_pass": true,
+      "passed": 16,
+      "all_pass": true,
+      "tx_pj_bit": 2.316535215059357
+    },
+    {
+      "seed": 93,
+      "design": "ae7579fe4779392607be5d840ed084d2f4119ba711fc25a488f8bb1a15ff636f",
+      "development_pass": true,
+      "passed": 16,
+      "all_pass": true,
+      "tx_pj_bit": 2.316535215059357
+    },
+    {
+      "seed": 94,
+      "design": "ae7579fe4779392607be5d840ed084d2f4119ba711fc25a488f8bb1a15ff636f",
+      "development_pass": true,
+      "passed": 16,
+      "all_pass": true,
+      "tx_pj_bit": 2.316535215059357
+    },
+    {
+      "seed": 95,
+      "design": "ae7579fe4779392607be5d840ed084d2f4119ba711fc25a488f8bb1a15ff636f",
+      "development_pass": true,
+      "passed": 16,
+      "all_pass": true,
+      "tx_pj_bit": 2.316535215059357
+    }
+  ]
 }
