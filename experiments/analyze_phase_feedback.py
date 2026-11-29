@@ -28,7 +28,7 @@ def prototype(episode):
         overshoot=max(p['overshoot'] for p in episode['validation']))
 
 
-def choose(method,bank,observe):
+def choose(method,bank,observe,*,bound_quadratic=False):
     if method not in METHODS:
         raise ValueError('Unknown phase policy')
     if method=='fixed32':
@@ -74,7 +74,8 @@ def choose(method,bank,observe):
     if method=='quadratic':
         a,b,_=np.polyfit(CODES[GRID],scores,2)
         if a < -1e-7:
-            winner=int(np.argmin(np.abs(CODES-np.clip(-b/(2*a),CODES[0],CODES[-1]))))
+            limits = CODES[[GRID[0], GRID[-1]]] if bound_quadratic else CODES[[0, -1]]
+            winner=int(np.argmin(np.abs(CODES-np.clip(-b/(2*a), *limits))))
     if method.startswith('prior_'):
         winner=fitted
     return winner,[int(CODES[j]) for j,_ in observed]

@@ -206,7 +206,7 @@ def joined_frames(domain, design, cases):
     return outputs
 
 
-def packet(domain, design, cases):
+def packet(domain, design, cases, rx_policy=PRIMARY_RX):
     waves = joined_frames(domain, design, cases)
-    score = assess(waves[:3], waves[3:], (PRIMARY_RX,))[PRIMARY_RX]
+    score = assess(waves[:3], waves[3:], (rx_policy,))[rx_policy]
     return dict(probe_seeds=[p["seed"] for p in waves[:3]], payload_seed=waves[-1]["seed"], **score)

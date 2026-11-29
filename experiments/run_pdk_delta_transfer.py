@@ -12,7 +12,7 @@ import torch
 from experiments.collect_tx_deltas import development, domains, initial
 from experiments.run_serdes_seven import Development, fingerprint, freeze, mean, paired_vs, rank, read
 from experiments.serdes_anchor_search import EARLY, SCHEDULES, AnchorSearch
-from experiments.serdes_phase_measure import PRIMARY_RX, assess
+from experiments.serdes_phase_measure import PRIMARY_RX, QUADRATIC_RX_POLICIES, assess
 from experiments.train_tx_deltas import MODES
 from experiments.tx_delta_graph import PacketDeltaPredictor, SharedDelta
 from experiments.tx_pdk_three_lane import cases_for, curve, d, packet, simulate
@@ -24,9 +24,10 @@ LANE_CASES = (("search", 64, (3,)), ("validation", 128, (4, 5)))
 
 
 class PDKMeter(Development):
-    def __init__(self, out, domain, root, indices, pool):
+    def __init__(self, out, domain, root, indices, pool, rx_policy=PRIMARY_RX):
         super().__init__(out, root, indices, pool)
         self.domain = domain
+        self.rx_policy = rx_policy
         self.cases = {}
         for stage, bits, selected in LANE_CASES:
             suites = [cases_for(domain, root, index, bits) for index in indices]
@@ -38,12 +39,15 @@ class PDKMeter(Development):
             result = read(result_path)
             if result["design"] != design or result["payload_seed"] != cases[-1].seed:
                 raise ValueError("Cached PDK packet belongs to a different measurement")
+            if result.get("rx_policy", PRIMARY_RX) != self.rx_policy:
+                raise ValueError("Cached PDK packet was scored with a different RX policy")
             return result
         try:
-            result = packet(self.domain, design, cases)
+            result = packet(self.domain, design, cases, self.rx_policy)
         except (RuntimeError, ValueError, TimeoutExpired) as error:
             result = dict(payload_seed=cases[-1].seed, invalid=str(error)[-1500:])
         result["design"] = design
+        result["rx_policy"] = self.rx_policy
         d.write_json(result_path, result)
         return result
 
@@ -113,7 +117,7 @@ def load_models(folder, domain, targets, methods, device):
                                                "protocol": d.file_hash(folder / "protocol.json")}
 
 
-def holdout_episode(domain, design, root, slot):
+def holdout_episode(domain, design, root, slot, rx_policy=PRIMARY_RX):
     cases = cases_for(domain, root, slot, 512)
     waves = []
     for case in cases:
@@ -124,7 +128,7 @@ def holdout_episode(domain, design, root, slot):
     if any("invalid" in wave for wave in waves):
         measured = dict(all_pass=False, energy=None, reason="invalid_transient")
     else:
-        measured = assess(waves[:3], waves[3:], (PRIMARY_RX,))[PRIMARY_RX]
+        measured = assess(waves[:3], waves[3:], (rx_policy,))[rx_policy]
     return dict(channel=slot, packets=waves, measurement=measured)
 
 
@@ -161,18 +165,20 @@ def run(args):
     code = ["experiments/run_pdk_delta_transfer.py", "experiments/serdes_anchor_search.py",
             "experiments/tx_pdk_three_lane.py", "experiments/collect_tx_deltas.py",
             "experiments/train_tx_deltas.py", "experiments/tx_delta_graph.py",
-            "experiments/run_serdes_seven.py", "experiments/serdes_phase_measure.py"]
+            "experiments/run_serdes_seven.py", "experiments/serdes_phase_measure.py",
+            "experiments/analyze_phase_feedback.py"]
     protocol = dict(domain=domain.name, sizing=list(domain.names), low=domain.low.tolist(),
                     high=domain.high.tolist(), model_sha256=d.file_hash(domain.model),
                     methods=args.methods, seeds=args.seeds, development=dict(root=root, indices=indices),
                     holdout=dict(root=args.holdout_seed, channels=16, bits=512, packets_per_channel=4),
                     source=provenance, source_measurements=cost,
+                    rx_policy=args.rx_policy,
                     code={file: d.file_hash(file) for file in code},
                     simulator_sha256=d.file_hash(d.link.simulator()[0]))
     freeze(args.output / "protocol.json", protocol)
     work = [(seed, arm) for seed in args.seeds for arm in args.methods]
     with ThreadPoolExecutor(max_workers=args.workers) as spice:
-        meter = PDKMeter(args.output / "dev", domain, root, indices, spice)
+        meter = PDKMeter(args.output / "dev", domain, root, indices, spice, args.rx_policy)
         # Each arm shares immutable source weights. Its ridge adapter is local to the run.
         with ThreadPoolExecutor(max_workers=len(work)) as optimizers:
             runs = list(optimizers.map(
@@ -198,7 +204,8 @@ def run(args):
         path = args.output / "holdout" / f"{i:03d}-{key}.json"
         if path.exists():
             return read(path)
-        row = dict(design=key, **holdout_episode(domain, locks["designs"][key], args.holdout_seed, i))
+        row = dict(design=key, **holdout_episode(domain, locks["designs"][key], args.holdout_seed, i,
+                                                 args.rx_policy))
         d.write_json(path, row)
         return row
 
@@ -221,6 +228,7 @@ if __name__ == "__main__":
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=METHODS)
     parser.add_argument("--seeds", nargs="+", type=int, default=[81, 82, 83, 84, 85])
     parser.add_argument("--holdout-seed", type=int, default=49124)
+    parser.add_argument("--rx-policy", choices=QUADRATIC_RX_POLICIES, default=PRIMARY_RX)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--development-only", action="store_true")

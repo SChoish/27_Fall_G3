@@ -6,12 +6,13 @@ from experiments.report_serdes_seven import fmt
 from experiments.run_pdk_delta_transfer import TARGET, final_report
 from experiments.run_serdes_seven import mean, rank, read
 from experiments.serdes_anchor_search import EARLY, SCHEDULES
-from experiments.serdes_phase_measure import PRIMARY_RX, assess, d
+from experiments.serdes_phase_measure import BOUNDED_RX, PRIMARY_RX, assess, d
 from experiments.collect_tx_deltas import domains, initial
 from experiments.tx_pdk_three_lane import cases_for
 
 
 def verify(folder, protocol, lock, data, domain):
+    rx_policy = protocol.get("rx_policy", PRIMARY_RX)
     if d.file_hash(domain.model) != protocol["model_sha256"]:
         raise ValueError("Different target PDK model")
     if [(r["seed"], r["arm"]) for r in lock["runs"]] != [
@@ -37,6 +38,9 @@ def verify(folder, protocol, lock, data, domain):
         for visit in trace + checks:
             for packet in visit["measurement"]["packets"]:
                 dev_seeds.update([packet["payload_seed"], *packet.get("probe_seeds", [])])
+                if rx_policy == BOUNDED_RX and (packet.get("rx_policy") != rx_policy or (
+                        "invalid" not in packet and not 16 <= packet["code"] <= 48)):
+                    raise ValueError("Development packet was not scored with bounded RX")
         for visit in run["decisions"]:
             if visit["distance"] > visit["radius"] + 1e-12 or (arm == TARGET and any(visit["weights"])):
                 raise ValueError("Target-only source leakage or out-of-radius candidate")
@@ -60,7 +64,7 @@ def verify(folder, protocol, lock, data, domain):
         if any("invalid" in p for p in frames):
             actual = dict(all_pass=False, energy=None, reason="invalid_transient")
         else:
-            actual = assess(frames[:3], frames[3:], (PRIMARY_RX,))[PRIMARY_RX]
+            actual = assess(frames[:3], frames[3:], (rx_policy,))[rx_policy]
         if r["measurement"] != actual:
             raise ValueError("Held-out result differs from mapped phase and curves")
     expected = final_report(lock, episodes, protocol["methods"])
@@ -98,6 +102,8 @@ def report(folder, models, output, gf):
         "초기 참조와 적격 쌍 | 참조 대비 TX 절감 중앙값 |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
+    if protocol.get("rx_policy") == BOUNDED_RX:
+        lines[2] += " 개발과 독립 시험 모두 세 관측(16·32·48) 범위 안에서만 포물선 보정 코드를 선택했다."
     n = len(protocol["seeds"])
     for method, r in data["methods"].items():
         v = r["median_initial_energy_reduction"]

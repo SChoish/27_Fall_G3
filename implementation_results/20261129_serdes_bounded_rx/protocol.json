@@ -1,0 +1,41 @@
+{
+  "claim_id": "G3_SERDES_GF180_BOUNDED_RX_96",
+  "mathematics": {
+    "assertion_tested": "On new frozen GF180 split-drive SerDes trials, compare target-only sizing, set-MLP transfer, and contrastive graph transfer with identical observed-range RX phase calibration and a common target budget.",
+    "coefficient_domain": "ngspice 44.2, GF180MCU 3.3 V TT 114-MOS seven-coordinate three-lane TX, coupled synthetic RC/RLC channel and behavioral RX",
+    "conventions": "The target RX observes 64 bits per lane at each of codes 16, 32 and 48. For a concave fitted quadratic, clip the vertex to [16,48] before applying the existing integer phase quantization. For a nonconcave fit use the best observed code. The same policy scores short, long and independent measurements. Methods share initial designs, target outcomes and validation schedule 8, 13 and 18. The first check prefers the lowest-energy short-passing initial design, with minimum violation when none pass. The prior trained on SKY130 stays frozen. After locking each TX, every lane and packet of the independent channel must have margin >= 0.08 V/VDD, zero centered bit errors, and overshoot <= 0.20 VDD.",
+    "inputs": [
+      "Pinned original cross-PDK implementation and measured checkpoint archive at 71bc36d83f74585f0c09c433b166b6bdc87ea735",
+      "Existing GF180 split-drive transmitter, channel parameters, development panel and shared initial sampling rule",
+      "Frozen SKY130 baseline and deeper-TX checkpoints for contrast and set_mlp"
+    ],
+    "bounds": {
+      "search_seeds": 5,
+      "methods": 3,
+      "initial_designs": 8,
+      "target_SPICE_per_seed_and_method": 96,
+      "frozen_source_bank_SPICE": 576,
+      "independent_RC_channels": 8,
+      "independent_RLC_channels": 8,
+      "probe_bits_per_lane": 192,
+      "payload_bits_per_validation_packet": 512
+    },
+    "non_claims": [
+      "Comparison is on one GF180 TX domain and 16 shared held-out channels.",
+      "TX pJ/bit excludes RX circuit power and calibration logic power.",
+      "The prospective comparison does not estimate the effects of changing the schedule or initial-point rule."
+    ]
+  },
+  "software": [
+    {"name": "CPython", "version": "3.10.18"},
+    {"name": "ngspice", "version": "44.2"},
+    {"name": "NumPy", "version": "2.2.6"},
+    {"name": "SciPy", "version": "1.15.3"},
+    {"name": "PyTorch", "version": "2.7.1+cu126"}
+  ],
+  "randomness": {
+    "used": true,
+    "generator": "NumPy default_rng and SeedSequence plus scrambled Sobol candidate directions",
+    "seed": "Search 91, 92, 93, 94, 95; development 49101; new independent holdout 49125"
+  }
+}

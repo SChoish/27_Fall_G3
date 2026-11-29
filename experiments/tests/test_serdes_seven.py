@@ -8,6 +8,21 @@ from experiments import serdes_phase_measure as measure
 
 
 class SharedCalibrationTests(TestCase):
+    def test_quadratic_can_be_bounded_using_the_same_three_observations(self):
+        for vertex, old, new in ((8, 8, 16), (40, 40, 40), (56, 56, 48)):
+            with self.subTest(vertex=vertex):
+                margins = np.tile(.32 - .00008 * (measure.CODES - vertex)**2, (3, 1))
+                probes = [dict(bits=64, energy=.2, margin=margins)] * 3
+                packet = dict(bits=512, energy=.22, margin=margins,
+                              errors=np.zeros((3, 13), dtype=int), overshoot=.1)
+                scores = measure.assess(probes, [packet], measure.QUADRATIC_RX_POLICIES)
+                extrapolated, bounded = [scores[policy] for policy in measure.QUADRATIC_RX_POLICIES]
+                self.assertEqual((extrapolated["code"], bounded["code"]), (old, new))
+                self.assertEqual(extrapolated["probes"], bounded["probes"])
+                self.assertEqual(bounded["probes"], [16, 32, 48])
+                self.assertEqual(extrapolated["training_tx_pj_link"], bounded["training_tx_pj_link"])
+                self.assertEqual(bounded["training_bits_per_lane"], 192)
+
     def test_joined_transient_passes_each_lane_stream_to_matching_time_window(self):
         cases = measure.development_cases(49101, 12, "validation")[0]
         ui = cases[0].context.lane0.ui

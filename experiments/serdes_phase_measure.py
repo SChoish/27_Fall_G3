@@ -10,6 +10,8 @@ from experiments.run_phase_feedback import CODES, curve, d, suite, transient
 
 RX_POLICIES = ("fixed32", "grid", "quadratic")
 PRIMARY_RX = "quadratic"
+BOUNDED_RX = "quadratic_bounded"
+QUADRATIC_RX_POLICIES = (PRIMARY_RX, BOUNDED_RX)
 PROBE_BITS = 64
 LANES = 3
 MARGIN_MIN = .08
@@ -60,7 +62,9 @@ def assess(probes, validation, policies=RX_POLICIES):
     episode = dict(validation=validation)
     result = {}
     for name in policies:
-        code, observed = choose(name, [], lambda step, phase: table[step, :, phase])
+        bounded = name == BOUNDED_RX
+        code, observed = choose(PRIMARY_RX if bounded else name, [], lambda step, phase: table[step, :, phase],
+                                bound_quadratic=bounded)
         packets = [p for p in probes[:len(observed)]]
         result[name] = dict(
             code=int(CODES[code]), probes=observed,
