@@ -88,9 +88,19 @@ def collection_plan(domain, seed):
     return plan
 
 
-def freeze(path, value):
-    if path.exists() and json.loads(path.read_text()) != value:
-        raise ValueError(f"Source measurement protocol changed: {path}")
+def freeze(path, value, resume_scheduler_sha=None):
+    if path.exists():
+        existing = json.loads(path.read_text())
+        if existing != value:
+            prior = existing.get("code_sha256", {}).get("experiments/collect_tx_deltas.py")
+            if not prior or resume_scheduler_sha != d.file_hash(path):
+                raise ValueError(f"Source measurement protocol changed: {path}")
+            existing["code_sha256"]["experiments/collect_tx_deltas.py"] = value["code_sha256"][
+                "experiments/collect_tx_deltas.py"
+            ]
+            if existing != value:
+                raise ValueError("A scheduler restart cannot change the measured designs or simulator")
+            d.write_json(path.with_name(f"protocol_before_scheduler_{prior[:12]}.json"), json.loads(path.read_text()))
     d.write_json(path, value)
 
 
@@ -118,6 +128,48 @@ def outputs(case):
     return [float(np.log(case["energy"])), (case["margin"] - .08) / .08, (.20 - case["overshoot"]) / .20]
 
 
+def export_measurements(source, destination, names):
+    snapshot = (source / "protocol.json").read_bytes()
+    config = json.loads(snapshot)
+    examples, accounting = [], {}
+    if not names or not set(names) <= set(config["source_domains"]):
+        raise ValueError("Invalid source domain export")
+    for name in names:
+        counted = set()
+        def read_design(design):
+            key = design_id(design)
+            path = source / "measurements" / name / f"{key}.json"
+            row = json.loads(path.read_text())
+            expected = [frames[-1]["seed"] for frames in config["cases"][name]]
+            if row["design"] != design or [p["payload_seed"] for p in row["packets"]] != expected:
+                raise ValueError(f"Source file contains different measurement inputs: {path}")
+            counted.add(key)
+            return row["packets"]
+        for anchor in config["plans"][name]:
+            center = anchor["center"]
+            starts = read_design(center)
+            for move in anchor["directions"]:
+                for side in ("negative", "positive"):
+                    end = move[side]
+                    for k, (a, b) in enumerate(zip(starts, read_design(end))):
+                        if "invalid" in a or "invalid" in b:
+                            continue
+                        ya, yb = outputs(a), outputs(b)
+                        examples.append(dict(domain=name, anchor=anchor["anchor"], condition=k,
+                                             a=center, b=end, base=ya, end=yb,
+                                             delta=(np.asarray(yb) - ya).tolist(),
+                                             a_pass=a["all_pass"], b_pass=b["all_pass"],
+                                             errors=[a["errors"], b["errors"]]))
+        accounting[name] = len(counted) * 4
+    destination.mkdir(parents=True, exist_ok=True)
+    if source != destination:
+        (destination / "protocol.json").write_bytes(snapshot)
+    d.write_json(destination / "dataset.json",
+                 dict(examples=examples, physical_source_measurements=accounting,
+                      port_checks_additional=4 * 2 * (len(config["domains"]) - len(config["source_domains"])),
+                      protocol_sha256=hashlib.sha256(snapshot).hexdigest()))
+
+
 def acquire(args):
     configured = domains(args.gf_model)
     root, indices = development()
@@ -142,7 +194,7 @@ def acquire(args):
                                                           "experiments/serdes_phase_measure.py")},
                     plans=plans)
     out = args.output
-    freeze(out / "protocol.json", contract)
+    freeze(out / "protocol.json", contract, args.resume_scheduler_sha256)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         ports = {}
         for name, domain in configured.items():
@@ -158,32 +210,21 @@ def acquire(args):
         d.write_json(out / "ports.json", ports)
         if args.ports_only:
             return
-        examples = []
-        accounting = {}
-        for name, plan in plans.items():
-            updated = set()
-            domain = configured[name]
-            for anchor in plan:
-                center = measure(out, domain, anchor["center"], all_cases[name], pool)
-                updated.add(design_id(center["design"]))
-                for move in anchor["directions"]:
-                    for side in ("negative", "positive"):
-                        end = measure(out, domain, move[side], all_cases[name], pool)
-                        updated.add(design_id(end["design"]))
-                        for k, (base, dest) in enumerate(zip(center["packets"], end["packets"])):
-                            if "invalid" in base or "invalid" in dest:
-                                continue
-                            a, b = outputs(base), outputs(dest)
-                            examples.append(dict(domain=name, anchor=anchor["anchor"], condition=k,
-                                                 a=center["design"], b=end["design"], base=a, end=b,
-                                                 delta=(np.asarray(b) - a).tolist(),
-                                                 a_pass=base["all_pass"], b_pass=dest["all_pass"],
-                                                 errors=[base["errors"], dest["errors"]]))
-                print(f"{name} anchor {anchor['anchor']} complete", flush=True)
-            accounting[name] = len(updated) * 4
-    d.write_json(out / "dataset.json", dict(examples=examples, physical_source_measurements=accounting,
-                                           port_checks_additional=4 * 2 * (len(configured) - len(plans)),
-                                           protocol_sha256=d.file_hash(out / "protocol.json")))
+        work = [(name, design) for name, plan in plans.items() for anchor in plan
+                for design in (anchor["center"], *(d for move in anchor["directions"]
+                                                   for d in (move["negative"], move["positive"])))]
+
+        def acquire_design(job):
+            name, design = job
+            return measure(out, configured[name], design, all_cases[name], pool)
+
+        # Each design dispatches four independent cases to the physical simulator pool.
+        # Keep more than one design in flight when the pool has spare workers.
+        with ThreadPoolExecutor(max_workers=(args.workers + 3) // 4) as design_pool:
+            for i, _ in enumerate(design_pool.map(acquire_design, work), 1):
+                if i % 9 == 0:
+                    print(f"{i}/{len(work)} source designs measured or recovered", flush=True)
+    export_measurements(out, out, SOURCE_DOMAINS)
 
 
 def main():
@@ -192,6 +233,7 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--ports-only", action="store_true")
+    p.add_argument("--resume-scheduler-sha256")
     args = p.parse_args()
     if args.workers < 1:
         p.error("--workers must be positive")

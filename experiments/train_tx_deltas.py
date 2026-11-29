@@ -1,6 +1,7 @@
 """Train and evaluate local circuit-change predictors from real paired measurements."""
 import argparse
 from collections import defaultdict
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -210,6 +211,7 @@ def main():
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--seed", type=int, default=46111)
     p.add_argument("--epochs", type=int, default=100)
+    p.add_argument("--resume", action="store_true")
     args = p.parse_args()
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     torch.use_deterministic_algorithms(True)
@@ -220,7 +222,7 @@ def main():
         raise ValueError("Measurements and planning protocol disagree")
     if args.epochs < 1:
         p.error("epochs must be positive")
-    args.output.mkdir(parents=True, exist_ok=False)
+    args.output.mkdir(parents=True, exist_ok=args.resume)
     configured = domains(args.gf_model)
     training, validation = prepare(data["examples"], protocol, args)
     source_train, source_dev = [sorted(set(r["domain"] for r in g)) for g in (training, validation)]
@@ -233,11 +235,29 @@ def main():
                 torch=torch.__version__, device=args.device, epochs=args.epochs, modes=args.modes,
                 training_pairs=len(training), validation_pairs=len(validation),
                 code_sha256={f.name: d.file_hash(f) for f in code})
-    d.write_json(args.output / "protocol.json", meta)
-    training = GraphExamples(orient(training), protocol, configured)
-    validation = GraphExamples(validation, protocol, configured)
-    results = {mode: train(training, validation, args, mode, args.output / mode) for mode in args.modes}
-    d.write_json(args.output / "summary.json", results)
+    with (args.output / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        manifest = args.output / "protocol.json"
+        if manifest.exists() and json.loads(manifest.read_text()) != meta:
+            raise ValueError("Existing fit differs from the source data, architecture or protocol")
+        d.write_json(manifest, meta)
+        training = GraphExamples(orient(training), protocol, configured)
+        validation = GraphExamples(validation, protocol, configured)
+        results = {}
+        for mode in args.modes:
+            folder = args.output / mode
+            done = folder / "complete.json"
+            if done.exists():
+                result = json.loads(done.read_text())
+                for name, expected in result["files"].items():
+                    if d.file_hash(folder / name) != expected:
+                        raise ValueError(f"Completed fit changed: {folder / name}")
+            else:
+                result = train(training, validation, args, mode, folder)
+                result["files"] = {name: d.file_hash(folder / name) for name in ("weights.pt", "validation.json")}
+                d.write_json(done, result)
+            results[mode] = result
+        d.write_json(args.output / "summary.json", results)
 
 
 if __name__ == "__main__":
