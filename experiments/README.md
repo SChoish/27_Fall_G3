@@ -296,3 +296,21 @@ python -m experiments.check_neighbour_effect --calibration campaigns/three_lane_
 cp campaigns/one_neighbour/neighbour_effect.json campaigns/three_lane_grid/
 python -m experiments.report_three_lane --output campaigns/three_lane_grid campaigns/three_lane_s{11,12,13}
 ```
+
+### Three-lane transfer of measured sizing directions
+
+`direction_search` fits local changes in target log energy and per-case signed constraints to measured sizing displacements, with higher weights near the selected design. It proposes downhill, constraint-restoring and coordinate directions. Each guarded step is limited by the sizing box and the first predicted margin or overshoot boundary. Measured improvement expands the search radius. A failed step shrinks it.
+
+`direction_transfer` also retrieves nearby source pairs with measured energy decreases. It reuses their normalized sizing displacements. The target measurements set their predicted constraint changes and step limits. The measured success rate of selected source steps adjusts their priority. Only common sizing roles are mapped, and a new target knob remains available to target moves. Omitted source knobs may differ by at most 0.05 in normalized coordinates within a source pair.
+
+Both methods share eight initial designs, 18 short evaluations (four transients each), and three long evaluations (eight transients each), for 96 target transients per seed. Long checks take place after short designs 12, 15 and 18. The search corrects its short-packet estimates using matched long checks. The final selection uses the lowest-energy design that passed its long check, or the least-violating checked design if every long check fails. The transfer variant uses the existing 50-design, 200-transient two-lane source bank, charged separately. The target is the existing three-lane PTM 45 nm circuit with fixed three-probe RX calibration. A new PDK or TX topology requires its own measurement harness.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+python -m experiments.run_serdes_seven \
+  --methods direction_search direction_transfer \
+  --seeds 51 52 53 54 55 --holdout-seed 49120 \
+  --output campaigns/serdes_direction_transfer --workers 12
+```
+
+`summary.json` records paired all-channel qualification and the energy difference on jointly qualified seeds. The trajectory records actual source versus target moves, step lengths, source priority and measured improvements. Both methods lock their designs before reading the independent channel panel.

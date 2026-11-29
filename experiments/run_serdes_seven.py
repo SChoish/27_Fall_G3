@@ -14,6 +14,7 @@ import torch
 
 from experiments.run_phase_sizing import init, pick_channels
 from experiments.run_three_lane import HIGH_DRIVE
+from experiments.serdes_direction_search import ARMS as DIRECTION_ARMS, DirectionSearch, SourceDirections
 from experiments.serdes_phase_measure import (
     LANES, MARGIN_MIN, OVERSHOOT_MAX, PRIMARY_RX, PROBE_BITS, RX_POLICIES,
     development_cases, development_packet, holdout_episode, d,
@@ -33,8 +34,8 @@ SHORTLIST = 3
 SEEDS = (21, 22, 23)
 HOLDOUT_SEED = 49108
 HOLDOUT_CHANNELS = 16
-METHODS = (*ARMS, *RESPONSE_ARMS, ENERGY_TRANSFER_ARM)
-SOURCE_CALLS = {name: 200 if name in (*TRANSFER, "response_transfer", ENERGY_TRANSFER_ARM)
+METHODS = (*ARMS, *RESPONSE_ARMS, ENERGY_TRANSFER_ARM, *DIRECTION_ARMS)
+SOURCE_CALLS = {name: 200 if name in (*TRANSFER, "response_transfer", ENERGY_TRANSFER_ARM, "direction_transfer")
                 else 0 for name in METHODS}
 SEARCH_BUDGET = 72
 CHECK_BUDGET = 24
@@ -129,16 +130,22 @@ def slack_rank(row):
     return max(target[1:]) if target is not None else np.inf
 
 
-def run_arm(folder, seed, arm, meter, models, source_response=None, energy_source=None):
+def run_arm(folder, seed, arm, meter, models, source_response=None, energy_source=None, source_directions=None):
     path = folder / f"{seed}-{arm}.json"
     if path.exists():
         return read(path)
     start = init(seed)
     if len(start) != INITIAL_COUNT:
         raise ValueError("Unexpected common initial design count")
-    response_search = arm in RESPONSE_ARMS
-    optimizer = (ResponseSearch(seed, source_response if arm == "response_transfer" else None)
-                 if response_search else Search(arm, seed, models, energy_source))
+    interleaved = arm in (*RESPONSE_ARMS, *DIRECTION_ARMS)
+    if arm in DIRECTION_ARMS:
+        if arm == "direction_transfer" and source_directions is None:
+            raise ValueError("Direction transfer requires a source direction bank")
+        optimizer = DirectionSearch(seed, source_directions if arm == "direction_transfer" else None)
+    elif arm in RESPONSE_ARMS:
+        optimizer = ResponseSearch(seed, source_response if arm == "response_transfer" else None)
+    else:
+        optimizer = Search(arm, seed, models, energy_source)
     trace = []
     checks = []
     for step in range(SEARCH_STEPS):
@@ -146,11 +153,13 @@ def run_arm(folder, seed, arm, meter, models, source_response=None, energy_sourc
             design = start[step].tolist()
             point = np.clip(d.encode(design), 0, 1)
         else:
-            point = optimizer.ask(trace, checks) if response_search else optimizer.ask()
+            point = optimizer.ask(trace, checks) if interleaved else optimizer.ask()
             design = d.decode(point).tolist()
         measured = meter.evaluate("search", design)
         trace.append(dict(design=design, point=point.tolist(), measurement=measured))
-        if response_search:
+        if interleaved:
+            if arm in DIRECTION_ARMS and step >= INITIAL_COUNT:
+                optimizer.observe(trace)
             if len(trace) in VALIDATE_AFTER:
                 candidate = optimizer.validate(trace, checks)
                 validation = meter.evaluate("validation", candidate)
@@ -158,7 +167,7 @@ def run_arm(folder, seed, arm, meter, models, source_response=None, energy_sourc
         else:
             optimizer.observe(point, measured["labels"])
 
-    if not response_search:
+    if not interleaved:
         ordered = sorted(trace, key=rank)
         slack = min(trace, key=slack_rank)
         shortlist = list(dict.fromkeys(tuple(row["design"]) for row in [*ordered[:2], slack, *ordered]))
@@ -230,20 +239,25 @@ def summarize(locks, episodes):
     return dict(methods=methods, per_seed=per_seed, by_design=by_design, baseline=by_design[locks["baseline"]])
 
 
-def paired_vs_bo(per_seed):
-    baseline = {row["seed"]: row for row in per_seed if row["arm"] == "constrained_search"}
+def paired_vs(per_seed, reference):
+    baseline = {row["seed"]: row for row in per_seed if row["arm"] == reference}
     pairs = {}
     for row in per_seed:
-        if row["arm"] == "constrained_search" or row["seed"] not in baseline:
+        if row["arm"] == reference or row["seed"] not in baseline:
             continue
         old = baseline[row["seed"]]
         new_pass = row["development_pass"] and row["all_pass"]
         old_pass = old["development_pass"] and old["all_pass"]
         delta = row["tx_pj_bit"] - old["tx_pj_bit"] if new_pass and old_pass else None
-        result = dict(seed=row["seed"], qualified=new_pass, bo_qualified=old_pass,
+        label = "bo_qualified" if reference == "constrained_search" else "reference_qualified"
+        result = dict(seed=row["seed"], qualified=new_pass, **{label: old_pass},
                       delta_tx_pj_bit=delta)
         pairs.setdefault(row["arm"], []).append(result)
     return pairs
+
+
+def paired_vs_bo(per_seed):
+    return paired_vs(per_seed, "constrained_search")
 
 
 def execute(args):
@@ -285,6 +299,8 @@ def execute(args):
     )
     if any(arm in RESPONSE_ARMS for arm in arms):
         proto["dev"]["response_validation_after_search_designs"] = list(VALIDATE_AFTER)
+    if any(arm in DIRECTION_ARMS for arm in arms):
+        proto["dev"]["direction_validation_after_search_designs"] = list(VALIDATE_AFTER)
     if ENERGY_TRANSFER_ARM in arms:
         proto["energy_transfer"] = dict(source_labels=["log_tx_pj_bit"],
                                         adjusted_prediction="log_energy_mean",
@@ -296,13 +312,15 @@ def execute(args):
                        if "response_transfer" in arms else None)
     energy_source = (SourceResponse(d.NAMES, d.NAMES, x_source, y_source[:, :1])
                      if ENERGY_TRANSFER_ARM in arms else None)
+    source_directions = (SourceDirections(d.NAMES, d.NAMES, x_source, y_source[:, 0])
+                         if "direction_transfer" in arms else None)
     jobs = [(seed, arm) for seed in seeds for arm in arms]
     with ThreadPoolExecutor(max_workers=args.workers) as spice:
         dev_meter = Development(out / "dev", dev["dev_seed"], channels, spice)
         with ThreadPoolExecutor(max_workers=len(jobs)) as search:
             runs = list(search.map(
                 lambda job: run_arm(out / "runs", *job, dev_meter, models, source_response,
-                                    energy_source), jobs))
+                                    energy_source, source_directions), jobs))
     for seed in seeds:
         for run in (r for r in runs if r["seed"] == seed):
             if [r["design"] for r in run["trace"][:INITIAL_COUNT]] != [x.tolist() for x in init(seed)]:
@@ -334,6 +352,8 @@ def execute(args):
                    selection_policy=PRIMARY_RX, holdout_rows=episodes)
     if any(arm in (*RESPONSE_ARMS, ENERGY_TRANSFER_ARM) for arm in arms):
         summary["paired_vs_constrained_search"] = paired_vs_bo(summary["per_seed"])
+    if all(arm in arms for arm in DIRECTION_ARMS):
+        summary["paired_vs_direction_search"] = paired_vs(summary["per_seed"], "direction_search")
     d.write_json(out / "summary.json", summary)
     print(json.dumps(summary["methods"], indent=2), flush=True)
 
