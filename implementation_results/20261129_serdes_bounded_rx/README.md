@@ -1,5 +1,7 @@
 # GF180 SerDes의 관측 범위 RX 위상 보정
 
+[신규 비교 결과](RESULTS_KO.md) · [비교 JSON](comparison.json) · [신규 원시 측정](raw_results.tar.gz)
+
 [동결 설계 재채점 결과](REPLAY_KO.md) · [재채점 JSON](replay.json) · [새 비교 프로토콜](protocol.json)
 
 기존 PTM·GF180 결과의 저장된 세 RX 관측(16·32·48)과 512비트 페이로드 파형을 사용해, 포물선 꼭짓점의 선택 범위만 16–48로 제한해 재채점했다. 기존 설계 선택과 개발 통과 기록은 그대로 사용했다. [기존 PTM 기록](../20261129_serdes_long_anchor/README.md) · [기존 GF180 기록과 체크포인트](../20261129_serdes_delta_pdk/README.md)
@@ -29,11 +31,12 @@ python -m experiments.run_pdk_delta_transfer --domain gf180_split \
 
 ## 측정 결과 재집계
 
-위 명령이 생성한 개발·독립 원시 기록의 범위, 초기점, RX 훈련 예산과 대응 설계를 검사하고 한국어 보고서와 JSON을 만든다. 저장소 루트에서 위와 동일한 `model_root`를 사용한다.
+위 명령이 생성한 개발·독립 원시 기록의 범위, 초기점, RX 훈련 예산과 대응 설계를 검사하고 한국어 보고서와 JSON을 만든다. 저장소 루트에서 위와 동일한 `model_root`를 사용한다. 보관한 결과를 재집계하려면 같은 디렉터리에 원시 기록을 함께 푼다.
 
 ```bash
+tar -xzf implementation_results/20261129_serdes_bounded_rx/raw_results.tar.gz -C "$model_root"
 python -m experiments.report_pdk_delta_transfer \
-  --run campaigns/serdes_gf_split_bounded \
+  --run "$model_root/campaigns/serdes_gf_split_bounded" \
   --models "$model_root/campaigns/serdes_source_sky_base_deeper" \
   --gf-model "$model_root/gf180_tt.spice" --output campaigns/serdes_gf_split_report
 ```
