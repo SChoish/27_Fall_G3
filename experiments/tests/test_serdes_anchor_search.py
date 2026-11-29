@@ -5,9 +5,11 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from experiments.run_serdes_seven import run_arm
+from experiments.collect_tx_deltas import outputs
+from experiments.run_serdes_seven import fingerprint, run_arm
 from experiments.run_pdk_delta_transfer import development_frames, development_layout
 from experiments.serdes_anchor_search import EARLY, LATE, SCHEDULES, AnchorSearch, ChangeMixer, long_prediction
+from experiments.serdes_budget_checkpoints import checkpoint_locks
 from experiments.tests.test_serdes_response_search import SyntheticMeter
 
 
@@ -89,6 +91,25 @@ class AnchorSearchTests(TestCase):
             self.assertTrue(packet.correlated)
             self.assertTrue(2.24 <= packet.context.lane0.rate_gbps <= 2.38)
             self.assertTrue(.085 <= packet.context.coupling_pf <= .105)
+
+    def test_budget_checkpoint_uses_only_completed_long_checks(self):
+        runs = [{
+            "seed": 5, "arm": "target_only",
+            "trace": [{"measurement": {"packets": [None] * 4}}] * 18,
+            "validation": [
+                dict(after_search=step, design=[float(step)], measurement=dict(
+                    labels=[energy, 0., 0.], packets=[None] * 8, feasible=True))
+                for step, energy in zip((8, 13, 18), (.2, .1, 0.))
+            ],
+        }]
+        _, checkpoints = checkpoint_locks(runs)
+        self.assertEqual([(r["budget"], r["design"]) for r in checkpoints],
+                         [(68, fingerprint([13.])), (96, fingerprint([18.]))])
+
+    def test_source_center_label_uses_victim_lane(self):
+        packet = dict(energy=.25, margin=.06, lane_margins=[.12, .06, .16], overshoot=.1)
+        self.assertAlmostEqual(outputs(packet, center=True)[1], .5)
+        self.assertAlmostEqual(outputs(packet)[1], -.25)
 
     def test_matched_budget_uses_the_configured_long_schedule(self):
         with tempfile.TemporaryDirectory() as folder:

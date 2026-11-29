@@ -1,0 +1,29 @@
+{
+  "claim_id": "G3_GF180_PROACTIVE_CENTER_68_96",
+  "mathematics": {
+    "assertion_tested": "In a paired GF180 SerDes comparison, count the designs that meet complete quality and the same-seed 96-call target-only TX energy by 68 development calls.",
+    "coefficient_domain": "GF180MCU TT split-drive three-lane TX, seven sizing controls, 114 MOS, common bounded quadratic RX, measured coupled RC/RLC response",
+    "conventions": "Keep the existing four-condition center-stress search and long validation at proposals 8, 13, 18. Lock the best development design available after calls 68 and 96. Both arms share short designs at initialization and quality rules. The transfer arm uses the frozen direct center-lane fit for normal low-energy candidate ranking when leave-one-observation-out error improves; repair proposals are target-only. All designs are locked before the 16-channel holdout. Match target-only energy if both designs qualify for a seed and the 68-call estimate is no higher than the same-seed 96-call target-only energy within 1e-9 pJ/bit.",
+    "inputs": [
+      "GF180 TT model, existing four development channels including two correlated stress conditions",
+      "Frozen SKY130 direct center-margin delta fit, separate source stress root 49133",
+      "New independent holdout root 49134 with eight general and eight strong-crosstalk RC/RLC channels"
+    ],
+    "bounds": {"paired_search_seeds": 5, "arms": 2, "initial_designs": 8, "development_checkpoints": [68, 96],
+               "independent_channels": 16, "stress_channels": 8, "payload_bits": 512, "maximum_source_measurements": 576},
+    "non_claims": [
+      "The independent panel covers one target topology and one GF180 device corner.",
+      "Development budget excludes the separate independent qualification and source acquisition costs.",
+      "The historical 68-call diagnostic uses the existing historical panel; the paired prospective study uses a fresh one."
+    ]
+  },
+  "software": [
+    {"name": "CPython", "version": "3.10.18"},
+    {"name": "ngspice", "version": "44.2"},
+    {"name": "PyTorch", "version": "2.7.1+cu126"}
+  ],
+  "randomness": {
+    "used": true, "generator": "NumPy SeedSequence and scrambled Sobol directions",
+    "seed": "Target search 111–115; ordinary development 49101; stress development 49131; independent holdout 49134"
+  }
+}

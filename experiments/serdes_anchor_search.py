@@ -100,10 +100,11 @@ class ChangeMixer:
 
 
 class AnchorSearch:
-    def __init__(self, seed, source=None, *, stress_slots=()):
+    def __init__(self, seed, source=None, *, stress_slots=(), proactive_center=False):
         self.seed, self.source = seed, source
         self.radius = INIT_RADIUS
         self.stress_slots = tuple(stress_slots)
+        self.proactive_center = proactive_center
         self.recovery = False
         penalty = PENALTY if not self.stress_slots else np.r_[PENALTY, PENALTY[0]]
         self.penalty = np.broadcast_to(penalty, (8, len(penalty))).copy()
@@ -151,8 +152,8 @@ class AnchorSearch:
         if not self.stress_slots:
             return prior
         quality = prior[:, 1:].reshape(len(points), 4, 2)
-        # The frozen source was fit to worst-lane margin. Target center-lane
-        # observations calibrate whether that proxy helps in the stress cases.
+        # The margin column is the worst lane for recovery-only fits and the
+        # center lane for proactive fits. Only the center score can use it.
         return np.c_[prior[:, 0], np.concatenate((quality, quality[:, :, :1]), axis=2).reshape(len(points), -1)]
 
     def pick(self, projected, center_energy):
@@ -198,7 +199,8 @@ class AnchorSearch:
             raise ValueError("Local candidate set exhausted")
         weights = np.zeros(self.mixer.loss.shape[1])
         pending = None
-        use_source = self.source is not None and (not self.stress_slots or self.recovery)
+        use_source = self.source is not None and (
+            not self.stress_slots or self.recovery != self.proactive_center)
         if len(measured) < 3:
             pick = 0
             estimate = None

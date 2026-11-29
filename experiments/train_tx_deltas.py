@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from experiments.collect_tx_deltas import domains
+from experiments.collect_tx_deltas import center_frames, domains
 from experiments.run_phase_feedback import d
 from experiments.tx_delta_graph import SharedDelta, batch_graphs, circuit_graph
 from experiments.tx_pdk_three_lane import cases_for
@@ -67,8 +67,11 @@ class GraphExamples:
             domain = configured[name]
             if d.file_hash(domain.model) != protocol["domains"][name]["model_sha256"]:
                 raise ValueError(f"Netlist device model changed for {name}")
-            self.cases[name] = [cases_for(domain, protocol["development_root"], i, 64)[3]
-                                for i in protocol["channels"]]
+            root, slots = protocol["development_root"], protocol["channels"]
+            if protocol.get("response_margin") == "center_lane":
+                self.cases[name] = [frames[-1] for frames in center_frames(domain, root, slots)]
+            else:
+                self.cases[name] = [cases_for(domain, root, i, 64)[3] for i in slots]
         for row in measurement:
             name, condition = row["domain"], row["condition"]
             for side in ("a", "b"):
@@ -235,6 +238,9 @@ def main():
                 torch=torch.__version__, device=args.device, epochs=args.epochs, modes=args.modes,
                 training_pairs=len(training), validation_pairs=len(validation),
                 code_sha256={f.name: d.file_hash(f) for f in code})
+    if protocol.get("response_margin") == "center_lane":
+        meta.update(response_margin="center_lane", response_root=protocol["development_root"],
+                    measurement_protocol_sha256=d.file_hash(protocol_path))
     with (args.output / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         manifest = args.output / "protocol.json"

@@ -1,0 +1,20 @@
+{
+  "claim_id": "G3_SKY130_CENTER_MARGIN_DELTA",
+  "mathematics": {
+    "assertion_tested": "Measure and fit local TX sizing deltas for the center lane under correlated strong crosstalk, with a source-only anchor-group validation split.",
+    "coefficient_domain": "SKY130 TT base and deeper three-lane transmitters, synthetic coupled RC/RLC conditions, ngspice transient simulation",
+    "conventions": "Use four independent high-rate strong-coupling conditions with the two neighboring lanes transmitting complementary victim bits. Measure geometric sizing perturbations and use bounded quadratic phase calibration. Use the selected-code margin of lane index zero for the center response. Hold out entire anchor groups 2 and 6 for checkpoint selection.",
+    "inputs": ["SKY130 TT model", "Source anchor and perturbation plan at sizing seed 46110", "Source stress channel root 49133"],
+    "bounds": {"domains": 2, "designs_per_domain": 72, "conditions": 4, "short_payload_bits": 64, "maximum_source_transients": 576, "fit_epochs": 100},
+    "non_claims": ["The source-only score estimates accuracy on this source split.", "No target process measurements enter source checkpoint training or selection."]
+  },
+  "software": [
+    {"name": "CPython", "version": "3.10.18"},
+    {"name": "ngspice", "version": "44.2"},
+    {"name": "PyTorch", "version": "2.7.1+cu126"}
+  ],
+  "randomness": {
+    "used": true, "generator": "NumPy SeedSequence, torch manual seed",
+    "seed": "Source sizing 46110, fitting 46111, correlated channels 49133"
+  }
+}

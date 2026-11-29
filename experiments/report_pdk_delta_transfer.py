@@ -9,6 +9,7 @@ from experiments.run_pdk_delta_transfer import (
 )
 from experiments.run_serdes_seven import fingerprint, mean, paired_vs, rank, read
 from experiments.serdes_anchor_search import AnchorSearch, EARLY, SCHEDULES
+from experiments.serdes_budget_checkpoints import checkpoint_locks, checkpoint_results
 from experiments.serdes_phase_measure import BOUNDED_RX, MARGIN_MIN, PRIMARY_RX, PROBE_BITS, assess, d
 from experiments.collect_tx_deltas import domains, initial
 from experiments.tx_pdk_three_lane import cases_for
@@ -16,6 +17,7 @@ from experiments.tx_pdk_three_lane import cases_for
 
 def verify(folder, protocol, lock, data, domain):
     rx_policy = protocol.get("rx_policy", PRIMARY_RX)
+    proactive = protocol.get("center_transfer") == "proactive"
     stress_slots = set(protocol["holdout"].get("stress_slots", []))
     if stress_slots and stress_slots != set(STRESS_HOLDOUT):
         raise ValueError("Different held-out stress allocation")
@@ -27,9 +29,11 @@ def verify(folder, protocol, lock, data, domain):
     dev_seeds = set()
     timing = {m: [] for m in protocol["methods"]}
     weights = {m: [] for m in protocol["methods"]}
+    trials = []
     for row in lock["runs"]:
         seed, arm = row["seed"], row["arm"]
         run = read(folder / "runs" / f"{seed}-{arm}.json")
+        trials.append(run)
         if run["source_measurements"] != (0 if arm == TARGET else data["source_measurements"]):
             raise ValueError("Unexpected source cost")
         trace, checks = run["trace"], run["validation"]
@@ -54,8 +58,8 @@ def verify(folder, protocol, lock, data, domain):
                     not 0 <= w <= 1 for w in visit["weights"]):
                 raise ValueError("Invalid source mixture weights")
             if stress_slots and (any(visit["weights"][:3]) or
-                                 (visit["weights"][3] and not visit["center_recovery"])):
-                raise ValueError("Source influenced a response outside center-lane recovery")
+                                 (visit["weights"][3] and visit["center_recovery"] == proactive)):
+                raise ValueError("Source influenced a response outside the declared center-lane policy")
             weights[arm].append(visit["weights"])
         timing[arm].append(run["timing"])
     episodes = data["measurements"]
@@ -84,6 +88,13 @@ def verify(folder, protocol, lock, data, domain):
     expected = final_report(lock, episodes, protocol["methods"])
     if any(value != data[key] for key, value in expected.items()):
         raise ValueError("Published summary differs from the raw episodes")
+    if proactive:
+        designs, rows = checkpoint_locks(trials, protocol["budget_checkpoints"])
+        if rows != lock["checkpoints"] or any(lock["designs"][key] != value for key, value in designs.items()):
+            raise ValueError("Budget checkpoint selected a design outside its measurement prefix")
+        refs = {r["seed"]: r for r in expected["initial_reference"]}
+        if checkpoint_results(rows, episodes, refs, 16) != data["budget_checkpoints"]:
+            raise ValueError("Budget checkpoint summary differs from its independent measurements")
     return timing, weights
 
 
@@ -186,6 +197,7 @@ def phase_failure_diagnostics(episodes):
 
 def stress_diagnostics(folder, protocol, lock, data):
     stress_slots = set(protocol["holdout"]["stress_slots"])
+    proactive = protocol.get("center_transfer") == "proactive"
     channels = {(r["design"], r["channel"]): r["measurement"] for r in data["measurements"]}
     counters = {arm: dict(attempts=0, recovered=0, source_active=0, stress_passed=0,
                           stress_complete=0, stress_total=0) for arm in protocol["methods"]}
@@ -197,7 +209,13 @@ def stress_diagnostics(folder, protocol, lock, data):
         target["stress_complete"] += all(scores)
         target["stress_total"] += len(scores)
         run = read(folder / "runs" / f"{seed}-{arm}.json")
+        if proactive:
+            target.setdefault("proactive_source_active", 0)
+            target.setdefault("proactive_source_active_to68", 0)
         for decision in run["decisions"]:
+            if proactive and not decision["center_recovery"] and decision["weights"][3] > 0.:
+                target["proactive_source_active"] += 1
+                target["proactive_source_active_to68"] += decision["observed"] < 13
             if not decision["center_recovery"]:
                 continue
             target["attempts"] += 1
@@ -205,6 +223,28 @@ def stress_diagnostics(folder, protocol, lock, data):
             target["recovered"] += margin is not None and margin >= MARGIN_MIN
             target["source_active"] += decision["weights"][-1] > 0.
     return counters
+
+
+def checkpoint_table(checkpoints):
+    lines = ["", "## 68회와 96회에서 확정한 TX", "",
+             "| 방법 | 타깃 SPICE | 완전 통과 | 채널 통과 | TX pJ/bit | 초기 대비 절감 중앙값 | "
+             "96회 타깃 전용 이하 에너지 |",
+             "|---|---:|---:|---:|---:|---:|---:|"]
+    for r in checkpoints["aggregate"]:
+        reduction = "—" if r["median_reduction"] is None else f"{100*r['median_reduction']:.2f}%"
+        lines.append(f"| {r['method']} | {r['budget']} | {r['qualified']}/{r['seeds']} | "
+                     f"{r['passed']}/{16*r['seeds']} | {fmt(r['tx_pj_bit'])} | {reduction} | "
+                     f"{r['energy_no_higher_than_control96']}/{r['common_qualified_with_control96']} |")
+    lines += ["", "마지막 열은 두 설계가 해당 seed에서 모두 완전 통과한 경우의 대응 비교다. "
+              "68회 TX는 두 번째 긴 검사까지의 기록으로 확정했다.", "",
+              "| seed | 68회 타깃 전용이 96회 기준 도달 | 68회 전이가 96회 기준 도달 | 68회 전이 Δ TX pJ/bit |",
+              "|---:|---|---|---:|"]
+    for r in checkpoints["paired68"]:
+        control = "도달" if r["control68_reaches_control96"] else "미달"
+        transfer = "도달" if r["transfer68_reaches_control96"] else "미달"
+        lines.append(f"| {r['seed']} | {control} | {transfer} | "
+                     f"{fmt(r['transfer_minus_control68'], sign=True)} |")
+    return lines
 
 
 def report(folder, models, output, gf):
@@ -215,6 +255,12 @@ def report(folder, models, output, gf):
     if protocol["source"]["protocol"] != d.file_hash(models / "protocol.json"):
         raise ValueError("Target trial and source fit protocol differ")
     seen = set(source["train_domains"] + source["validation_domains"])
+    proactive = protocol.get("center_transfer") == "proactive"
+    if proactive and (source.get("response_margin") != "center_lane" or
+                      source["response_root"] != protocol["source"]["response_root"] or
+                      source["response_root"] in {protocol["holdout"]["root"],
+                                                  *(r[0] for r in protocol["development"]["layout"])}):
+        raise ValueError("Proactive score lacks independent, directly measured source center labels")
     if any(p == domain.process or t == domain.topology for p, t in (name.split("_", 1) for name in seen)):
         raise ValueError("Source folds are not independent of the target design domain")
     validation = {}
@@ -246,6 +292,9 @@ def report(folder, models, output, gf):
     if stress:
         lines[0] = "# 교차 PDK SerDes 중앙 레인 누화 마진 복구"
         lines[2] += " 개발 조건 두 개와 독립 채널 여덟 개를 높은 전송률·강한 결합 조건으로 구성했다."
+    if proactive:
+        lines[0] = "# 교차 PDK SerDes 중앙 레인 변화량과 68회 탐색"
+        lines[2] += " 전이 모델은 소스에서 실측한 중앙 레인 마진 변화량으로 에너지 절감 후보를 미리 순위화했다."
     n = len(protocol["seeds"])
     for method, r in data["methods"].items():
         v = r["median_initial_energy_reduction"]
@@ -253,6 +302,8 @@ def report(folder, models, output, gf):
         lines.append(f"| {method} | {r['dev_pass']}/{n} | {r['qualified_seeds']}/{n} | "
                      f"{r['channel_pass']}/{16*n} | {fmt(r['qualified_tx_pj_bit'])} | "
                      f"{r['initial_reference_pairs']}/{n} | {rate} |")
+    if proactive:
+        lines += checkpoint_table(data["budget_checkpoints"])
     rows = []
     for method, pairs in data["paired_vs_target"].items():
         deltas = [r["delta_tx_pj_bit"] for r in pairs if r["delta_tx_pj_bit"] is not None]
@@ -290,6 +341,10 @@ def report(folder, models, output, gf):
                              f"{r['stress_complete']}/{n} |")
             lines += ["", "실패 후 제안한 후보가 짧은 스트레스 검사에서 중앙 마진 0.08 V/VDD에 도달하면 "
                       "회복으로 센다. 독립 채널 통과에는 오버슈트와 비트 오류를 포함한 모든 기준을 적용한다."]
+            if proactive:
+                used = repairs["contrast"]
+                lines += ["", f"양의 소스 가중치를 쓴 일반 제안은 68회까지 "
+                          f"{used['proactive_source_active_to68']}개, 전체에서 {used['proactive_source_active']}개였다."]
         if phase_failures:
             lines += ["", "## 독립 검증에서 실패한 채널", "",
                       f"독립 패킷의 저장 파형을 코드 {CODES[0]}–{CODES[-1]} 전체에서 재채점했다. "
@@ -333,6 +388,8 @@ def report(folder, models, output, gf):
         comparison["initial_reference"] = data["initial_reference"]
     if stress:
         comparison["stress"] = repairs
+    if proactive:
+        comparison["budget_checkpoints"] = data["budget_checkpoints"]
     d.write_json(output / "comparison.json", comparison)
 
 

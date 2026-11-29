@@ -13,6 +13,7 @@ import torch
 from experiments.collect_tx_deltas import development, domains, initial
 from experiments.run_serdes_seven import Development, fingerprint, freeze, mean, paired_vs, rank, read
 from experiments.serdes_anchor_search import EARLY, SCHEDULES, AnchorSearch
+from experiments.serdes_budget_checkpoints import CHECKPOINTS, checkpoint_locks, checkpoint_results
 from experiments.serdes_phase_measure import BOUNDED_RX, PRIMARY_RX, QUADRATIC_RX_POLICIES, assess
 from experiments.train_tx_deltas import MODES
 from experiments.tx_delta_graph import PacketDeltaPredictor, SharedDelta
@@ -74,13 +75,13 @@ class PDKMeter(Development):
         return result
 
 
-def run_trial(folder, domain, seed, arm, meter, source, cost):
+def run_trial(folder, domain, seed, arm, meter, source, cost, *, proactive_center=False):
     path = folder / f"{seed}-{arm}.json"
     if path.exists():
         return read(path)
     started = perf_counter()
     proposal_time = selection_time = 0.
-    optimizer = AnchorSearch(seed, source, stress_slots=meter.stress_slots)
+    optimizer = AnchorSearch(seed, source, stress_slots=meter.stress_slots, proactive_center=proactive_center)
     starts = initial(domain, seed)
     trace, checks = [], []
     for step in range(1, 19):
@@ -115,13 +116,18 @@ def run_trial(folder, domain, seed, arm, meter, source, cost):
     return result
 
 
-def load_models(folder, domain, targets, methods, device):
+def load_models(folder, domain, targets, methods, device, *, proactive_center=False, forbidden_roots=()):
     used = [method for method in methods if method != TARGET]
     if not used:
         return {}, 0, {}
     if folder is None:
         raise ValueError("Source weights are required for learned comparison arms")
     meta = read(folder / "protocol.json")
+    direct = meta.get("response_margin") == "center_lane"
+    if direct != proactive_center:
+        raise ValueError("Source margin labels do not match the selected transfer policy")
+    if direct and (meta["response_root"] in forbidden_roots or not meta["measurement_protocol_sha256"]):
+        raise ValueError("Source labels must be measured in an independent stress panel")
     seen = set(meta["train_domains"] + meta["validation_domains"])
     if any(p == domain.process or t == domain.topology for p, t in (name.split("_", 1) for name in seen)):
         raise ValueError("Source fit exposed the held-out process or TX topology")
@@ -135,8 +141,10 @@ def load_models(folder, domain, targets, methods, device):
         net.load_state_dict(checkpoint["state"])
         models[method] = PacketDeltaPredictor(net, domain, targets, device)
         hashes[method] = d.file_hash(path)
-    return models, meta["source_transients"], {"domains": sorted(seen), "weights": hashes,
-                                               "protocol": d.file_hash(folder / "protocol.json")}
+    provenance = {"domains": sorted(seen), "weights": hashes, "protocol": d.file_hash(folder / "protocol.json")}
+    if direct:
+        provenance.update(response_margin="center_lane", response_root=meta["response_root"])
+    return models, meta["source_transients"], provenance
 
 
 def holdout_episode(domain, design, root, slot, rx_policy=PRIMARY_RX, *, stress=False):
@@ -185,9 +193,13 @@ def run(args):
     stress = args.stress_development_seed is not None
     if stress and (args.rx_policy != BOUNDED_RX or args.stress_development_seed in (root, args.holdout_seed)):
         raise ValueError("Crosstalk recovery requires bounded RX and separate development and holdout roots")
+    if args.early_center and (not stress or set(args.methods) != {TARGET, "contrast"}):
+        raise ValueError("Early center transfer requires a matched target-only and contrastive stress comparison")
     layout = development_layout(root, indices, args.stress_development_seed)
     test_cases = [frames[-1] for frames in development_frames(domain, layout)["search"]]
-    models, cost, provenance = load_models(args.models, domain, test_cases, args.methods, args.device)
+    models, cost, provenance = load_models(args.models, domain, test_cases, args.methods, args.device,
+                                          proactive_center=args.early_center,
+                                          forbidden_roots=(root, args.stress_development_seed, args.holdout_seed))
     code = ["experiments/run_pdk_delta_transfer.py", "experiments/serdes_anchor_search.py",
             "experiments/tx_pdk_three_lane.py", "experiments/collect_tx_deltas.py",
             "experiments/train_tx_deltas.py", "experiments/tx_delta_graph.py",
@@ -204,6 +216,11 @@ def run(args):
     if stress:
         protocol["development"]["layout"] = [list(case) for case in layout]
         protocol["holdout"]["stress_slots"] = list(STRESS_HOLDOUT)
+    if args.early_center:
+        protocol["center_transfer"] = "proactive"
+        protocol["budget_checkpoints"] = list(CHECKPOINTS)
+        protocol["code"]["experiments/serdes_budget_checkpoints.py"] = d.file_hash(
+            "experiments/serdes_budget_checkpoints.py")
     freeze(args.output / "protocol.json", protocol)
     work = [(seed, arm) for seed in args.seeds for arm in args.methods]
     with ThreadPoolExecutor(max_workers=args.workers) as spice:
@@ -213,7 +230,7 @@ def run(args):
         with ThreadPoolExecutor(max_workers=len(work)) as optimizers:
             runs = list(optimizers.map(
                 lambda item: run_trial(args.output / "runs", domain, *item, meter, models.get(item[1]),
-                                       cost if item[1] != TARGET else 0), work))
+                                       cost if item[1] != TARGET else 0, proactive_center=args.early_center), work))
 
     locks = {"designs": {}, "runs": [], "initial": []}
     for r in runs:
@@ -225,6 +242,9 @@ def run(args):
             locks["designs"][key] = design
             tag = dict(seed=r["seed"], design=key, development_pass=selected["measurement"]["feasible"])
             locks[kind].append(dict(tag, arm=r["arm"]) if kind == "runs" else tag)
+    if args.early_center:
+        checkpoint_designs, locks["checkpoints"] = checkpoint_locks(runs)
+        locks["designs"].update(checkpoint_designs)
     freeze(args.output / "locked.json", locks)
     if args.development_only:
         return
@@ -242,6 +262,9 @@ def run(args):
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         episodes = list(pool.map(evaluate, [(i, k) for i in range(16) for k in locks["designs"]]))
     results = final_report(locks, episodes, args.methods)
+    if args.early_center:
+        references = {r["seed"]: r for r in results["initial_reference"]}
+        results["budget_checkpoints"] = checkpoint_results(locks["checkpoints"], episodes, references, 16)
     results.update(measurements=episodes, source_measurements=cost, logical_target_measurements=len(runs)*96,
                    physical_target_measurements=sum(len(list((args.output/"dev"/k).glob("*.json")))
                                                     for k, _, _ in LANE_CASES))
@@ -260,6 +283,7 @@ if __name__ == "__main__":
     parser.add_argument("--holdout-seed", type=int, default=49124)
     parser.add_argument("--rx-policy", choices=QUADRATIC_RX_POLICIES, default=PRIMARY_RX)
     parser.add_argument("--stress-development-seed", type=int)
+    parser.add_argument("--early-center", action="store_true")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--development-only", action="store_true")

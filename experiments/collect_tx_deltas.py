@@ -13,12 +13,14 @@ import numpy as np
 
 from experiments.run_phase_sizing import pick_channels
 from experiments.run_phase_feedback import d
+from experiments.serdes_phase_measure import BOUNDED_RX, PRIMARY_RX
 from experiments.tx_pdk_three_lane import PROCESSES, SKY_MODEL, TOPOLOGIES, TXDomain, cases_for, packet
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DEV = ROOT / "implementation_results/20261125_phase_feedback/dev_model.json"
 SOURCE_DOMAINS = ("sky130_base", "sky130_deeper", "gf180_base", "gf180_split")
+CENTER_DOMAINS = ("sky130_base", "sky130_deeper")
 SOURCE_SEED = 46110
 LOG_STEP = .06
 
@@ -104,18 +106,24 @@ def freeze(path, value, resume_scheduler_sha=None):
     d.write_json(path, value)
 
 
-def measure(out, domain, design, cases, pool):
+def center_frames(domain, root, indices):
+    suites = [cases_for(domain, root, i, 64, stress=True) for i in indices]
+    return [(*suite[:3], suite[4]) for suite in suites]
+
+
+def measure(out, domain, design, cases, pool, *, center=False):
     fingerprint = design_id(design)
     path = out / "measurements" / domain.name / f"{fingerprint}.json"
     if path.exists():
         value = json.loads(path.read_text())
-        if value["design"] != list(design):
+        if value["design"] != list(design) or [p["payload_seed"] for p in value["packets"]] != [
+                frames[-1].seed for frames in cases]:
             raise ValueError(f"Design key mismatch: {path}")
         return value
     begin = perf_counter()
     def evaluate(frames):
         try:
-            return packet(domain, design, frames)
+            return packet(domain, design, frames, BOUNDED_RX if center else PRIMARY_RX, lane_margins=center)
         except (RuntimeError, ValueError, TimeoutExpired) as error:
             return dict(payload_seed=frames[-1].seed, invalid=str(error)[-1600:])
     result = list(pool.map(evaluate, cases))
@@ -124,13 +132,15 @@ def measure(out, domain, design, cases, pool):
     return data
 
 
-def outputs(case):
-    return [float(np.log(case["energy"])), (case["margin"] - .08) / .08, (.20 - case["overshoot"]) / .20]
+def outputs(case, *, center=False):
+    margin = case["lane_margins"][0] if center else case["margin"]
+    return [float(np.log(case["energy"])), (margin - .08) / .08, (.20 - case["overshoot"]) / .20]
 
 
 def export_measurements(source, destination, names):
     snapshot = (source / "protocol.json").read_bytes()
     config = json.loads(snapshot)
+    center_margin = config.get("response_margin") == "center_lane"
     examples, accounting = [], {}
     if not names or not set(names) <= set(config["source_domains"]):
         raise ValueError("Invalid source domain export")
@@ -154,13 +164,13 @@ def export_measurements(source, destination, names):
                     for k, (a, b) in enumerate(zip(starts, read_design(end))):
                         if "invalid" in a or "invalid" in b:
                             continue
-                        ya, yb = outputs(a), outputs(b)
+                        ya, yb = outputs(a, center=center_margin), outputs(b, center=center_margin)
                         examples.append(dict(domain=name, anchor=anchor["anchor"], condition=k,
                                              a=center, b=end, base=ya, end=yb,
                                              delta=(np.asarray(yb) - ya).tolist(),
                                              a_pass=a["all_pass"], b_pass=b["all_pass"],
                                              errors=[a["errors"], b["errors"]]))
-        accounting[name] = len(counted) * 4
+        accounting[name] = len(counted) * len(config["cases"][name])
     destination.mkdir(parents=True, exist_ok=True)
     if source != destination:
         (destination / "protocol.json").write_bytes(snapshot)
@@ -172,19 +182,27 @@ def export_measurements(source, destination, names):
 
 def acquire(args):
     configured = domains(args.gf_model)
+    center = args.center_stress_root is not None
+    names = CENTER_DOMAINS if center else SOURCE_DOMAINS
     root, indices = development()
-    plans = {name: collection_plan(configured[name], SOURCE_SEED) for name in SOURCE_DOMAINS}
+    if center:
+        root, indices = args.center_stress_root, list(range(4))
+        configured = {name: configured[name] for name in names}
+    plans = {name: collection_plan(configured[name], SOURCE_SEED) for name in names}
     all_cases = {}
     for name, domain in configured.items():
-        suites = [cases_for(domain, root, i, 64) for i in indices]
-        all_cases[name] = [(*cases[:3], cases[3]) for cases in suites]
+        if center:
+            all_cases[name] = center_frames(domain, root, indices)
+        else:
+            suites = [cases_for(domain, root, i, 64) for i in indices]
+            all_cases[name] = [(*cases[:3], cases[3]) for cases in suites]
     bin_path, _ = d.link.simulator()
     provenance = {name: dict(process=domain.process, topology=domain.topology,
                              width_min=domain.low.tolist(), width_max=domain.high.tolist(),
                              names=list(domain.names), coarse_latency_ui=domain.coarse_latency_ui,
                              model_sha256=d.file_hash(domain.model))
                   for name, domain in configured.items()}
-    contract = dict(domains=provenance, source_domains=list(SOURCE_DOMAINS), seed=SOURCE_SEED,
+    contract = dict(domains=provenance, source_domains=list(names), seed=SOURCE_SEED,
                     source_log_step=LOG_STEP, development_root=root, channels=indices,
                     cases={name: [[asdict(case) for case in frames] for frames in bank]
                            for name, bank in all_cases.items()},
@@ -193,6 +211,11 @@ def acquire(args):
                                                           "experiments/tx_pdk_three_lane.py",
                                                           "experiments/serdes_phase_measure.py")},
                     plans=plans)
+    if center:
+        contract["response_margin"] = "center_lane"
+        contract["rx_policy"] = BOUNDED_RX
+        path = ROOT / "experiments/run_phase_feedback.py"
+        contract["code_sha256"][str(path.relative_to(ROOT))] = d.file_hash(path)
     out = args.output
     freeze(out / "protocol.json", contract, args.resume_scheduler_sha256)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -200,7 +223,7 @@ def acquire(args):
         for name, domain in configured.items():
             ports[name] = []
             for high in (False, True):
-                measured = measure(out, domain, domain.reference(high).tolist(), all_cases[name], pool)
+                measured = measure(out, domain, domain.reference(high).tolist(), all_cases[name], pool, center=center)
                 packets = measured["packets"]
                 good = [p for p in packets if "invalid" not in p]
                 ports[name].append(dict(high_drive=high, measurement=design_id(measured["design"]),
@@ -216,7 +239,7 @@ def acquire(args):
 
         def acquire_design(job):
             name, design = job
-            return measure(out, configured[name], design, all_cases[name], pool)
+            return measure(out, configured[name], design, all_cases[name], pool, center=center)
 
         # Each design dispatches four independent cases to the physical simulator pool.
         # Keep more than one design in flight when the pool has spare workers.
@@ -224,7 +247,7 @@ def acquire(args):
             for i, _ in enumerate(design_pool.map(acquire_design, work), 1):
                 if i % 9 == 0:
                     print(f"{i}/{len(work)} source designs measured or recovered", flush=True)
-    export_measurements(out, out, SOURCE_DOMAINS)
+    export_measurements(out, out, names)
 
 
 def main():
@@ -234,9 +257,12 @@ def main():
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--ports-only", action="store_true")
     p.add_argument("--resume-scheduler-sha256")
+    p.add_argument("--center-stress-root", type=int)
     args = p.parse_args()
     if args.workers < 1:
         p.error("--workers must be positive")
+    if args.center_stress_root is not None and args.center_stress_root < 0:
+        p.error("--center-stress-root must be nonnegative")
     args.output.mkdir(parents=True, exist_ok=True)
     with (args.output / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
