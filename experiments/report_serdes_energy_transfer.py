@@ -77,19 +77,19 @@ def verify(folder, protocol, locks, data, episodes):
     return source_weights, first_difference
 
 
-def channel_comparison(data, episodes):
+def channel_comparison(data, episodes, methods=METHODS, seeds=SEEDS):
     selected = {(r["seed"], r["arm"]): r["design"] for r in data["per_seed"]}
-    paired, failures = [], {m: Counter() for m in METHODS}
-    for seed in SEEDS:
+    paired, failures = [], {m: Counter() for m in methods}
+    for seed in seeds:
         diffs, gains, losses = [], 0, 0
-        keys = [selected[seed, arm] for arm in METHODS]
+        keys = [selected[seed, arm] for arm in methods]
         for channel in range(data["holdout_channels"]):
             original, transfer = [episodes[channel, key]["methods"][PRIMARY_RX] for key in keys]
             if original["all_pass"] and transfer["all_pass"]:
                 diffs.append(transfer["energy"] - original["energy"])
             gains += transfer["all_pass"] and not original["all_pass"]
             losses += original["all_pass"] and not transfer["all_pass"]
-            for arm, row in zip(METHODS, (original, transfer)):
+            for arm, row in zip(methods, (original, transfer)):
                 if not row["all_pass"]:
                     failures[arm].update(total=1, margin=int(row["margin"] < MARGIN_MIN),
                                          errors=int(row["errors"] > 0),

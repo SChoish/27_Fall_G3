@@ -317,6 +317,8 @@ python -m experiments.run_serdes_seven \
 
 ### Three-lane bracketing of measured sizing directions
 
+[Paired results for seeds 61–65](../implementation_results/20261129_serdes_bracket_transfer/README.md)
+
 `bracket_search` starts from a measured passing design and looks toward cheaper designs already measured on the target. On each ray it draws a secant through the two endpoints for each normalized margin and overshoot constraint. The proposed distance is capped at 60% of the earliest predicted crossing, 65% of the endpoint distance, and the current local radius. A failing step supplies a measured rejected endpoint for refinement along that exact ray. The shortlist and independent channels require fresh physical evaluation.
 
 `bracket_transfer` uses the same rule and ranks the target rays using their alignment with source energy-reducing directions. An observed improvement or failure updates the weight only when the source reranking changed which ray was selected. If the measured rays are exhausted, a short coordinate step gives new local measurements. The two arms use the same 96-transient budget and interleaved long checks as the direction experiment.
