@@ -1,0 +1,35 @@
+name: G3 SerDes transfer campaign
+
+on:
+  push:
+    branches: [codex/g3-serdes-20h]
+    paths:
+      - .github/workflows/g3-serdes-20h.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: g3-serdes-20h
+  cancel-in-progress: false
+
+jobs:
+  first:
+    uses: ./.github/workflows/g3-serdes-chunk.yml
+    with:
+      part: 1
+  second:
+    needs: first
+    uses: ./.github/workflows/g3-serdes-chunk.yml
+    with:
+      part: 2
+  third:
+    needs: second
+    uses: ./.github/workflows/g3-serdes-chunk.yml
+    with:
+      part: 3
+  fourth:
+    needs: third
+    uses: ./.github/workflows/g3-serdes-chunk.yml
+    with:
+      part: 4

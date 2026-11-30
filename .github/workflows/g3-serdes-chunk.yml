@@ -1,0 +1,87 @@
+name: G3 SerDes resumable chunk
+
+on:
+  workflow_call:
+    inputs:
+      part:
+        required: true
+        type: number
+
+permissions:
+  contents: read
+
+jobs:
+  experiment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 335
+    env:
+      OMP_NUM_THREADS: 1
+      OPENBLAS_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install fixed simulator and Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libxaw7 libreadline8t64
+          mkdir -p runtime/source runtime/spice
+          curl -fLsS --retry 3 'https://deb.debian.org/debian/pool/main/n/ngspice/ngspice_44.2%2Bds-1_amd64.deb' -o runtime/ngspice.deb
+          dpkg-deb -x runtime/ngspice.deb runtime/spice
+          echo "NGSPICE_BIN=$PWD/runtime/spice/usr/bin/ngspice" >> "$GITHUB_ENV"
+          python -m pip install numpy==2.2.6 scipy==1.15.3 scikit-learn==1.6.1 matplotlib==3.10.3 schemdraw==0.21
+          python -m pip install torch==2.7.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          tar -xzf implementation_results/20261129_serdes_early_center/source_raw.tar.gz -C runtime/source
+          gzip -dc third_party/gf180_serdes/gf180_tt.spice.gz > runtime/gf180_tt.spice
+      - name: Download previous checkpoint
+        if: inputs.part != 1
+        uses: actions/download-artifact@v4
+        with:
+          pattern: g3-serdes-checkpoint-*
+          path: checkpoints
+      - name: Restore last complete checkpoint
+        if: inputs.part != 1
+        run: |
+          name=$(find checkpoints -name state.tar.gz | sort -V | tail -1)
+          test -n "$name"
+          tar -xzf "$name"
+      - name: Run iterative transfer campaign
+        shell: bash
+        run: |
+          mkdir -p campaign
+          limit=$(python - <<'PY'
+          import json, math, time
+          from pathlib import Path
+          p = Path("campaign/clock.json")
+          left = math.ceil(json.loads(p.read_text())["start"] + 72000 - time.time()) if p.exists() else 72000
+          print(max(0, min(18000, left)))
+          PY
+          )
+          if [[ "$limit" -eq 0 ]]; then exit 0; fi
+          base=runtime/source/campaigns/serdes_center_source_job
+          rc=0
+          timeout --signal=TERM --kill-after=45s "$limit" python -m experiments.run_serdes_transfer_campaign \
+            --gf-model runtime/gf180_tt.spice --models "$base/models" --measurements "$base/measure" \
+            --output campaign --seconds 72000 --workers "$(nproc)" > campaign/chunk.log 2>&1 || rc=$?
+          cat campaign/chunk.log
+          if [[ "$rc" -ne 0 && "$rc" -ne 124 ]]; then exit "$rc"; fi
+      - name: Archive measurements and report
+        if: always() && hashFiles('campaign/clock.json') != ''
+        run: |
+          mkdir -p checkpoint
+          tar --exclude='*.tmp' -czf checkpoint/state.tar.gz campaign
+          if [[ -f campaign/status.json ]]; then
+            cp campaign/status.json checkpoint/
+            printf '### Latest SerDes comparison\n\n~~~json\n' >> "$GITHUB_STEP_SUMMARY"
+            cat campaign/status.json >> "$GITHUB_STEP_SUMMARY"
+            printf '~~~\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('checkpoint/state.tar.gz') != ''
+        with:
+          name: g3-serdes-checkpoint-${{ inputs.part }}
+          path: checkpoint
+          retention-days: 14

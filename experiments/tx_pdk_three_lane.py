@@ -174,11 +174,14 @@ def cases_for(domain, root, index, bits, *, stress=False):
                                                c.context.coupling_pf)) for c in suite(root, index, bits, stress=stress)]
 
 
-def simulate(domain, design, case):
+def simulate(domain, design, case, *, gear=False):
     binary, env = d.link.simulator()
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder)
-        (path / "link.cir").write_text(deck(domain, design, case))
+        circuit = deck(domain, design, case)
+        if gear:
+            circuit = circuit.replace(".options ", ".options method=gear maxord=2 ", 1)
+        (path / "link.cir").write_text(circuit)
         result = subprocess.run([binary, "-b", "link.cir"], cwd=path, env=env, capture_output=True,
                                 text=True, timeout=360)
         if result.returncode or not (path / "wave.txt").is_file():

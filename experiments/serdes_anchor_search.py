@@ -132,7 +132,8 @@ class ChangeMixer:
 
 class AnchorSearch:
     def __init__(self, seed, source=None, *, stress_slots=(), proactive_center=False, linear_directions=False,
-                 calibrated_directions=False, backtrack_directions=False, guard_source_margin=False):
+                 calibrated_directions=False, backtrack_directions=False, guard_source_margin=False,
+                 source_energy_only=False):
         self.seed, self.source = seed, source
         self.radius = INIT_RADIUS
         self.stress_slots = tuple(stress_slots)
@@ -141,6 +142,7 @@ class AnchorSearch:
         self.calibrated_directions = calibrated_directions
         self.backtrack_directions = backtrack_directions
         self.guard_source_margin = guard_source_margin
+        self.source_energy_only = source_energy_only
         self.direction_radius = INIT_RADIUS
         self.direction_pending = None
         self.backtrack_move = None
@@ -323,6 +325,8 @@ class AnchorSearch:
                     weights[1:3] = 0.
                     if not self.linear_directions:
                         weights[0] = 0.
+                    if self.source_energy_only:
+                        weights[3] = 0.
             response_weights = weights[self.mixer.groups]
             blended_fit = target_fit + (residual_fit - target_fit) * response_weights
             if self.linear_directions and longer is not None and not self.recovery:
