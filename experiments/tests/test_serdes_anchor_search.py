@@ -7,7 +7,7 @@ import numpy as np
 
 from experiments.collect_tx_deltas import outputs
 from experiments.run_serdes_seven import fingerprint, run_arm
-from experiments.run_pdk_delta_transfer import development_frames, development_layout
+from experiments.run_pdk_delta_transfer import development_frames, development_layout, screened_search, stress_order
 from experiments.serdes_anchor_search import (
     EARLY, LATE, SCHEDULES, AnchorSearch, ChangeMixer, constrained_move, long_prediction,
 )
@@ -185,6 +185,53 @@ class AnchorSearchTests(TestCase):
         _, checkpoints = checkpoint_locks(runs)
         self.assertEqual([(r["budget"], r["design"]) for r in checkpoints],
                          [(68, fingerprint([13.])), (96, fingerprint([18.]))])
+
+    def test_stress_screen_skips_normal_packets_and_preserves_the_measured_margin(self):
+        packet = dict(energy=2., lane_margins=[.06, .1, .1])
+        meter = SimpleNamespace(stress_slots=(2, 3))
+        calls = []
+
+        def evaluate(stage, design, *, slots=None):
+            calls.append(slots)
+            return dict(feasible=False, packets=[packet, packet])
+
+        meter.evaluate = evaluate
+        measured = screened_search(meter, [1.], remaining=4)
+        self.assertEqual(calls, [(2, 3)])
+        self.assertIsNone(measured["labels"])
+        self.assertEqual(measured["screen_reason"], "stress")
+        self.assertEqual(AnchorSearch(70, stress_slots=(2, 3)).stress_margin(measured), .06)
+
+    def test_stress_screen_checkpoint_uses_calls_instead_of_design_count(self):
+        def row(calls):
+            return dict(measurement=dict(packets=[None] * calls))
+
+        def check(stop, cumulative_calls, energy):
+            return dict(design=[energy], after_search=stop, cumulative_calls=cumulative_calls,
+                        measurement=dict(labels=[energy, 0., 0.], feasible=True, packets=[None] * 8))
+
+        run = dict(seed=2, arm="target_only", trace=[row(4)] * 8 + [row(2)] * 4 + [row(4)] * 8,
+                   validation=[check(8, 40, 3.), check(15, 68, 2.), check(20, 96, 1.)])
+        _, checkpoints = checkpoint_locks([run])
+        self.assertEqual([r["chosen_after_search"] for r in checkpoints], [15, 20])
+
+    def test_serial_stress_screen_learns_first_slot_and_stops_after_its_failure(self):
+        packets = [dict(all_pass=True)] * 3 + [dict(all_pass=False)]
+        trace = [dict(measurement=dict(packets=packets)) for _ in range(8)]
+        order = stress_order(trace, (2, 3))
+        self.assertEqual(order, (3, 2))
+        meter = SimpleNamespace(stress_slots=(2, 3))
+        calls = []
+
+        def evaluate(stage, design, *, slots=None):
+            calls.append(slots)
+            return dict(feasible=False, packets=[packets[i] for i in slots])
+
+        meter.evaluate = evaluate
+        row = screened_search(meter, [1.], 3, first_slot=order[0])
+        self.assertEqual(calls, [(3,)])
+        self.assertEqual(row["packet_slots"], [3])
+        self.assertEqual(row["screen_reason"], "stress")
 
     def test_source_center_label_uses_victim_lane(self):
         packet = dict(energy=.25, margin=.06, lane_margins=[.12, .06, .16], overshoot=.1)

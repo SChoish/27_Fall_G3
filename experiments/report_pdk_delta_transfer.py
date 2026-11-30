@@ -1,11 +1,12 @@
 """Audit the graph-transfer comparison on the independently measured target."""
 import argparse
+from itertools import zip_longest
 from pathlib import Path
 
 from experiments.analyze_phase_feedback import CODES, score
 from experiments.report_serdes_seven import fmt
 from experiments.run_pdk_delta_transfer import (
-    STRESS_HOLDOUT, STRESS_SLOTS, TARGET, development_frames, development_layout, final_report,
+    STRESS_HOLDOUT, STRESS_SLOTS, TARGET, development_frames, development_layout, final_report, stress_order,
 )
 from experiments.run_serdes_seven import fingerprint, mean, paired_vs, rank, read
 from experiments.serdes_anchor_search import AnchorSearch, EARLY, SCHEDULES
@@ -24,6 +25,7 @@ def verify(folder, protocol, lock, data, domain):
     generator = protocol.get("candidate_generation")
     directions = generator in LINEAR_GENERATORS
     source_guard = protocol.get("source_margin_guard") == "target_and_source_residual_minimum"
+    screened = protocol.get("search_budget_allocation") in {"stress_first", "serial_stress_first"}
     stress_slots = set(protocol["holdout"].get("stress_slots", []))
     if stress_slots and stress_slots != set(STRESS_HOLDOUT):
         raise ValueError("Different held-out stress allocation")
@@ -43,10 +45,18 @@ def verify(folder, protocol, lock, data, domain):
         if run["source_measurements"] != (0 if arm == TARGET else data["source_measurements"]):
             raise ValueError("Unexpected source cost")
         trace, checks = run["trace"], run["validation"]
-        if (len(trace), len(checks), run["logical_target_calls"]) != (18, 3, 96):
+        if len(checks) != len(SCHEDULES[EARLY]) or run["logical_target_calls"] != 96:
             raise ValueError("Unmatched target budget")
-        if [r["after_search"] for r in checks] != list(SCHEDULES[EARLY]) or (
-                [r["design"] for r in trace[:8]] != [x.tolist() for x in initial(domain, seed)]):
+        stops = [r["after_search"] for r in checks]
+        if screened:
+            short_totals = [sum(len(r["measurement"]["packets"]) for r in trace[:n]) for n in stops]
+            expected_calls = [40, 68, 96]
+            valid_schedule = (stops[0] == 8 and stops[-1] == len(trace) and
+                              [n + 8 * k for k, n in enumerate(short_totals, 1)] == expected_calls and
+                              [r["cumulative_calls"] for r in checks] == expected_calls)
+        else:
+            valid_schedule = len(trace) == 18 and stops == list(SCHEDULES[EARLY])
+        if not valid_schedule or [r["design"] for r in trace[:8]] != [x.tolist() for x in initial(domain, seed)]:
             raise ValueError("Unexpected schedule or initial designs")
         selected = min(checks, key=rank)
         if run["selected"] != selected or lock["designs"][row["design"]] != selected["design"]:
@@ -133,10 +143,15 @@ def verify_bounded_development(folder, protocol, lock, data, domain):
     first_checks = {row["seed"]: row for row in lock["initial"]}
     selections = {m: {} for m in protocol["methods"]}
     files = set()
+    allocation = protocol.get("search_budget_allocation")
+    screened = allocation in {"stress_first", "serial_stress_first"}
     for row in lock["runs"]:
         seed, arm = row["seed"], row["arm"]
         run = read(folder / "runs" / f"{seed}-{arm}.json")
         trace, checks = run["trace"], run["validation"]
+        allowed_slots = {STRESS_SLOTS}
+        if allocation == "serial_stress_first":
+            allowed_slots.add(stress_order(trace, STRESS_SLOTS)[:1])
         first = first_checks[seed]
         optimizer = AnchorSearch(seed, stress_slots=stress_slots)
         anchor = optimizer.validate(trace[:8], [])
@@ -147,17 +162,27 @@ def verify_bounded_development(folder, protocol, lock, data, domain):
         if stress_slots:
             long_checks = {c["after_search"]: c["measurement"] for c in checks}
             for previous, decision in enumerate(run["decisions"], 8):
-                short = optimizer.response(trace[previous - 1]["measurement"]) if previous > 8 else None
+                short_margin = optimizer.stress_margin(trace[previous - 1]["measurement"]) if previous > 8 else None
                 long = optimizer.response(long_checks[previous]) if previous in long_checks else None
-                if decision["center_recovery"] != (optimizer.stress_failed(short) or optimizer.stress_failed(long)):
+                short_failed = short_margin is not None and short_margin < MARGIN_MIN
+                if decision["center_recovery"] != (short_failed or optimizer.stress_failed(long)):
                     raise ValueError("Recovery trigger differs from observed stress center margins")
         for stage, visits in (("search", trace), ("validation", checks)):
             for visit in visits:
-                packets = visit["measurement"]["packets"]
-                if len(packets) != len(stage_frames[stage]):
+                measurement = visit["measurement"]
+                packets = measurement["packets"]
+                slots = measurement.get("packet_slots", list(range(len(stage_frames[stage]))))
+                if "packet_slots" in measurement and (
+                        not screened or stage != "search" or tuple(slots) not in allowed_slots or
+                        measurement["labels"] is not None or measurement["feasible"] or
+                        measurement.get("screen_reason") != ("budget" if all(
+                            p.get("all_pass", False) for p in packets) else "stress")):
+                    raise ValueError("Invalid early stress rejection")
+                if len(packets) != len(slots):
                     raise ValueError("Missing measured development packet")
                 key = fingerprint(visit["design"])
-                for i, (p, frames) in enumerate(zip(packets, stage_frames[stage])):
+                for i, p in zip(slots, packets):
+                    frames = stage_frames[stage][i]
                     payload, probe_seeds = frames[-1], [case.seed for case in frames[:3]]
                     path = folder / "dev" / stage / f"{key}-{i}.json"
                     files.add(path)
@@ -191,7 +216,8 @@ def bounded_comparisons(folder, protocol, lock, data, domain):
                 reference=reference, method=method, qualified_pairs=len(deltas), mean_delta=mean(deltas),
                 same_final=sum(finals[reference, seed] == finals[method, seed] for seed in seeds),
                 changed_proposals=sum(a != b for seed in seeds
-                                      for a, b in zip(selections[reference][seed], selections[method][seed])),
+                                      for a, b in zip_longest(selections[reference][seed], selections[method][seed])),
+                proposal_slots=sum(max(len(selections[reference][seed]), len(selections[method][seed])) for seed in seeds),
                 pairs=pairs,
             ))
     return comparisons
@@ -233,6 +259,7 @@ def stress_diagnostics(folder, protocol, lock, data):
         target["stress_complete"] += all(scores)
         target["stress_total"] += len(scores)
         run = read(folder / "runs" / f"{seed}-{arm}.json")
+        stop68 = run["validation"][1]["after_search"] if proactive else 13
         if proactive:
             target.setdefault("proactive_source_active", 0)
             target.setdefault("proactive_source_active_to68", 0)
@@ -240,9 +267,10 @@ def stress_diagnostics(folder, protocol, lock, data):
             if directions:
                 target["direction_proposals"] = target.get("direction_proposals", 0) + decision["direction_candidates"]
                 target["direction_selections"] = target.get("direction_selections", 0) + decision["direction_selected"]
-            if proactive and not decision["center_recovery"] and any(decision["weights"]):
+            if proactive and not decision["center_recovery"] and (
+                    any(decision["weights"]) or decision.get("source_margin_guarded", False)):
                 target["proactive_source_active"] += 1
-                target["proactive_source_active_to68"] += decision["observed"] < 13
+                target["proactive_source_active_to68"] += decision["observed"] < stop68
             if not decision["center_recovery"]:
                 continue
             target["attempts"] += 1
@@ -332,6 +360,10 @@ def report(folder, models, output, gf):
         lines[2] += " 에너지 감소와 중앙 마진 미달이 함께 관측되면 같은 기준점에서 절반의 이동을 다음 탐색에서 확인했다."
     if protocol.get("source_margin_guard") == "target_and_source_residual_minimum":
         lines[2] += " 전이 탐색의 스트레스 중앙 마진에는 타깃 회귀와 소스 보정 회귀 중 낮은 값을 사용했다."
+    if protocol.get("search_budget_allocation") == "stress_first":
+        lines[2] += " 두 스트레스 패킷을 먼저 사용했고 미달 후보에서 아낀 일반 패킷 호출을 다음 후보에 썼다."
+    if protocol.get("search_budget_allocation") == "serial_stress_first":
+        lines[2] += " 초기 설계에서 더 자주 실패한 스트레스 패킷부터 하나씩 평가하고, 미달 시 남은 호출을 다음 후보에 썼다."
     n = len(protocol["seeds"])
     for method, r in data["methods"].items():
         v = r["median_initial_energy_reduction"]
@@ -350,7 +382,7 @@ def report(folder, models, output, gf):
                   "|---|---|---:|---:|---:|---:|"]
         for r in direct:
             lines.append(f"| {r['method']} | {r['reference']} | {r['qualified_pairs']}/{n} | "
-                         f"{fmt(r['mean_delta'], sign=True)} | {r['changed_proposals']}/{10*n} | "
+                         f"{fmt(r['mean_delta'], sign=True)} | {r['changed_proposals']}/{r['proposal_slots']} | "
                          f"{r['same_final']}/{n} |")
         lines += ["", "각 쌍의 에너지 차이는 두 방법이 모두 완전 통과한 seed에서 계산했다. "
                   "제안 차이는 동일 seed의 같은 순번에서 치수가 달라진 횟수다.", "",
@@ -364,7 +396,8 @@ def report(folder, models, output, gf):
         qualified = sum(r["development_pass"] and r["all_pass"] for r in references)
         lines += ["", f"첫 긴 검증의 참조 TX는 {n}개 seed에서 {distinct}종이었다. "
                   f"이 참조는 {qualified}/{n}개 seed에서 개발과 독립 채널을 모두 통과했다."]
-        lines += ["", "새 비교의 모든 방법에 첫 초기점 선택 규칙과 긴 검증 시점 8·13·18을 공통 적용했다. "
+        schedule = "40·68·96회" if protocol.get("search_budget_allocation") else "후보 8·13·18개 이후"
+        lines += ["", f"새 비교의 모든 방법에 첫 초기점 선택 규칙과 긴 검증 시점({schedule})을 공통 적용했다. "
                   "전이 방법의 차이는 전체 전략에 해당하며, 대조 손실 자체의 효과는 같은 그래프 모델을 "
                   "사용한 회귀 버전과의 대응 비교가 필요하다."]
         if stress:

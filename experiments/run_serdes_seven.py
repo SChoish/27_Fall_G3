@@ -1,6 +1,6 @@
 """Paired 96-transient TX sizing on the 108-MOS SerDes with fixed RX calibration."""
 import argparse
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import json
@@ -96,34 +96,26 @@ class Development:
             self.new_calls += 1
         return result
 
-    def evaluate(self, stage, design):
+    def evaluate(self, stage, design, *, slots=None):
         design_id = fingerprint(design)
-        key = stage, design_id
+        indices = tuple(range(len(self.cases[stage]))) if slots is None else tuple(slots)
         with self.lock:
-            owner = key not in self.futures
-            receipt = self.futures.setdefault(key, Future())
-        if not owner:
-            return receipt.result()
-        try:
-            jobs = [self.executor.submit(self.packet, stage, design_id, design, i, cases)
-                    for i, cases in enumerate(self.cases[stage])]
-            packets = [job.result() for job in jobs]
-            invalid = any("invalid" in p for p in packets)
-            if invalid:
-                result = dict(labels=None, feasible=False, packets=packets)
-            else:
-                energy = mean(p["energy"] for p in packets)
-                margin, overshoot = min(p["margin"] for p in packets), max(p["overshoot"] for p in packets)
-                target = labels(energy, margin, overshoot)
-                feasible = all(p["all_pass"] for p in packets)
-                if feasible != bool(max(target[1:]) <= 0):
-                    raise ValueError("Packet pass and physical constraints disagree")
-                result = dict(labels=target, energy=energy, feasible=feasible, packets=packets)
-            receipt.set_result(result)
-            return result
-        except BaseException as error:
-            receipt.set_exception(error)
-            raise
+            jobs = []
+            for i in indices:
+                key = stage, design_id, i
+                if key not in self.futures:
+                    self.futures[key] = self.executor.submit(self.packet, stage, design_id, design, i, self.cases[stage][i])
+                jobs.append(self.futures[key])
+        packets = [job.result() for job in jobs]
+        if any("invalid" in p for p in packets):
+            return dict(labels=None, feasible=False, packets=packets)
+        energy = mean(p["energy"] for p in packets)
+        margin, overshoot = min(p["margin"] for p in packets), max(p["overshoot"] for p in packets)
+        target = labels(energy, margin, overshoot)
+        feasible = all(p["all_pass"] for p in packets)
+        if feasible != bool(max(target[1:]) <= 0):
+            raise ValueError("Packet pass and physical constraints disagree")
+        return dict(labels=target, energy=energy, feasible=feasible, packets=packets)
 
 
 def rank(row):

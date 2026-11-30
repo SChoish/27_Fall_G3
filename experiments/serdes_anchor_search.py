@@ -186,6 +186,14 @@ class AnchorSearch:
         return bool(values is not None and self.stress_slots and
                     min(values[self.stress_columns(len(values))]) < 0.)
 
+    def stress_margin(self, measurement):
+        if "packet_slots" in measurement:
+            return min((p["lane_margins"][0] for p in measurement["packets"] if "lane_margins" in p), default=None)
+        values = self.response(measurement)
+        if values is not None and self.stress_slots:
+            return float(MIN_MARGIN * (1 + min(values[self.stress_columns(len(values))])))
+        return None
+
     def short_requirement(self, short_center):
         reserve = short_center - self.guarded(short_center[None, :])[0]
         return np.clip(short_center[1:], 0., reserve[1:])
@@ -393,15 +401,19 @@ class AnchorSearch:
                 self.backtrack_move = (anchor, (anchor + point) / 2)
             self.observe_direction(actual, decision, decision["short_pass"])
         self.pending = None
-        self.recovery = self.stress_failed(actual)
-        self.retry = [anchor + .5 * (point - anchor)] if not row["measurement"]["feasible"] and not self.recovery else []
+        measurement = row["measurement"]
+        margin = self.stress_margin(measurement)
+        self.recovery = (margin is not None and margin < MIN_MARGIN) if "packet_slots" in measurement \
+            else self.stress_failed(actual)
+        short_failed = not measurement["feasible"] and measurement.get("screen_reason") != "budget"
+        self.retry = [anchor + .5 * (point - anchor)] if short_failed and not self.recovery else []
         if self.stress_slots:
-            decision["observed_stress_center_margin"] = None if actual is None else float(
-                MIN_MARGIN * (1 + min(actual[self.stress_columns(len(actual))])))
+            decision["observed_stress_center_margin"] = margin
 
     def validate(self, trace, checks):
         done = {tuple(row["design"]) for row in checks}
-        available = [i for i, r in enumerate(trace) if tuple(r["design"]) not in done]
+        available = [i for i, r in enumerate(trace) if tuple(r["design"]) not in done and
+                     "packet_slots" not in r["measurement"]]
         valid = [i for i in available if trace[i]["measurement"]["labels"] is not None]
         if not valid:
             return trace[available[0]]["design"]

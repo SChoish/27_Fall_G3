@@ -75,8 +75,30 @@ class PDKMeter(Development):
         return result
 
 
+def stress_order(trace, slots):
+    failures = {i: sum(not r["measurement"]["packets"][i].get("all_pass", False) for r in trace[:8]) for i in slots}
+    return tuple(sorted(slots, key=lambda i: (-failures[i], i)))
+
+
+def screened_search(meter, design, remaining, *, first_slot=None):
+    slots = meter.stress_slots
+    if first_slot is not None:
+        slots = (first_slot,)
+        first = meter.evaluate("search", design, slots=slots)
+        if not first["feasible"] or remaining == 1:
+            return dict(labels=None, feasible=False, packets=first["packets"], packet_slots=list(slots),
+                        screen_reason="budget" if first["feasible"] else "stress")
+        slots = meter.stress_slots
+    stress = meter.evaluate("search", design, slots=slots)
+    if stress["feasible"] and remaining >= 4:
+        return meter.evaluate("search", design)
+    return dict(labels=None, feasible=False, packets=stress["packets"], packet_slots=list(slots),
+                screen_reason="budget" if stress["feasible"] else "stress")
+
+
 def run_trial(folder, domain, seed, arm, meter, source, cost, *, proactive_center=False, linear_directions=False,
-              calibrated_directions=False, backtrack_directions=False, guard_source_margin=False):
+              calibrated_directions=False, backtrack_directions=False, guard_source_margin=False,
+              stress_screen=False, serial_stress_screen=False):
     path = folder / f"{seed}-{arm}.json"
     if path.exists():
         return read(path)
@@ -88,26 +110,36 @@ def run_trial(folder, domain, seed, arm, meter, source, cost, *, proactive_cente
                              guard_source_margin=guard_source_margin)
     starts = initial(domain, seed)
     trace, checks = [], []
-    for step in range(1, 19):
-        if step <= 8:
-            design = starts[step - 1].tolist()
-            point = domain.encode(design)
-        else:
-            t = perf_counter()
-            point = optimizer.ask(trace, checks)
-            proposal_time += perf_counter() - t
-            design = domain.decode(point).tolist()
-        measured = meter.evaluate("search", design)
-        trace.append(dict(design=design, point=point.tolist(), measurement=measured))
-        if step > 8:
-            optimizer.observe_short(trace)
-        if step in SCHEDULES[EARLY]:
-            t = perf_counter()
-            candidate = optimizer.validate(trace, checks)
-            selection_time += perf_counter() - t
-            checks.append(dict(design=candidate, after_search=step,
-                               measurement=meter.evaluate("validation", candidate)))
-            optimizer.observe_long(trace, checks)
+    short_calls, first_stress_slot = 0, None
+    for stop in SCHEDULES[EARLY]:
+        while short_calls < 4 * stop:
+            initializing = len(trace) < len(starts)
+            if initializing:
+                design = starts[len(trace)].tolist()
+                point = domain.encode(design)
+            else:
+                t = perf_counter()
+                point = optimizer.ask(trace, checks)
+                proposal_time += perf_counter() - t
+                design = domain.decode(point).tolist()
+            if (stress_screen or serial_stress_screen) and not initializing:
+                measured = screened_search(meter, design, 4 * stop - short_calls, first_slot=first_stress_slot)
+            else:
+                measured = meter.evaluate("search", design)
+            short_calls += len(measured["packets"])
+            trace.append(dict(design=design, point=point.tolist(), measurement=measured))
+            if not initializing:
+                optimizer.observe_short(trace)
+        t = perf_counter()
+        candidate = optimizer.validate(trace, checks)
+        selection_time += perf_counter() - t
+        check = dict(design=candidate, after_search=len(trace), measurement=meter.evaluate("validation", candidate))
+        if stress_screen or serial_stress_screen:
+            check["cumulative_calls"] = short_calls + sum(len(c["measurement"]["packets"]) for c in [*checks, check])
+        if serial_stress_screen and first_stress_slot is None:
+            first_stress_slot = stress_order(trace, meter.stress_slots)[0]
+        checks.append(check)
+        optimizer.observe_long(trace, checks)
     accounting = [sum(len(r["measurement"]["packets"]) for r in rows) for rows in (trace, checks)]
     if accounting != [72, 24]:
         raise ValueError("Unexpected target budget")
@@ -203,8 +235,10 @@ def run(args):
     directions = args.linear_directions or calibrated
     if directions and not args.early_center:
         raise ValueError("Matched linear directions require --early-center")
-    if args.guard_source_margin and not args.backtrack_directions:
-        raise ValueError("The source margin guard requires --backtrack-directions")
+    if args.guard_source_margin and not directions:
+        raise ValueError("The source margin guard requires a linear direction mode")
+    if (args.stress_screen or args.serial_stress_screen) and not args.linear_directions:
+        raise ValueError("Stress screening requires --linear-directions")
     layout = development_layout(root, indices, args.stress_development_seed)
     test_cases = [frames[-1] for frames in development_frames(domain, layout)["search"]]
     models, cost, provenance = load_models(args.models, domain, test_cases, args.methods, args.device,
@@ -239,6 +273,10 @@ def run(args):
         protocol["candidate_generation"] = "constrained_linear_directions"
     if args.guard_source_margin:
         protocol["source_margin_guard"] = "target_and_source_residual_minimum"
+    if args.serial_stress_screen:
+        protocol["search_budget_allocation"] = "serial_stress_first"
+    elif args.stress_screen:
+        protocol["search_budget_allocation"] = "stress_first"
     freeze(args.output / "protocol.json", protocol)
     work = [(seed, arm) for seed in args.seeds for arm in args.methods]
     with ThreadPoolExecutor(max_workers=args.workers) as spice:
@@ -251,7 +289,8 @@ def run(args):
                                        cost if item[1] != TARGET else 0, proactive_center=args.early_center,
                                        linear_directions=directions, calibrated_directions=calibrated,
                                        backtrack_directions=args.backtrack_directions,
-                                       guard_source_margin=args.guard_source_margin), work))
+                                       guard_source_margin=args.guard_source_margin, stress_screen=args.stress_screen,
+                                       serial_stress_screen=args.serial_stress_screen), work))
 
     locks = {"designs": {}, "runs": [], "initial": []}
     for r in runs:
@@ -314,6 +353,11 @@ if __name__ == "__main__":
                            help="Add one measured half-step after an energy-saving step fails the stress margin")
     parser.add_argument("--guard-source-margin", action="store_true",
                         help="Use the lower stress-center prediction from the target and source-residual fits")
+    screening = parser.add_mutually_exclusive_group()
+    screening.add_argument("--stress-screen", action="store_true",
+                           help="Use both stress packets first and reallocate calls saved by failing designs")
+    screening.add_argument("--serial-stress-screen", action="store_true",
+                           help="Measure one stress packet at a time and use the initial failures to set their order")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--development-only", action="store_true")

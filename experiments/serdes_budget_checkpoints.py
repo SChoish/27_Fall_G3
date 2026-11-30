@@ -11,7 +11,8 @@ def checkpoint_locks(runs, budgets=CHECKPOINTS):
     designs, rows = {}, []
     for run in runs:
         for budget in budgets:
-            stop = CHECKPOINTS[budget]
+            ledger = {c["cumulative_calls"]: c["after_search"] for c in run["validation"] if "cumulative_calls" in c}
+            stop = ledger[budget] if ledger else CHECKPOINTS[budget]
             checks = [c for c in run["validation"] if c["after_search"] <= stop]
             counts = [len(r["measurement"]["packets"]) for r in run["trace"][:stop] + checks]
             if not checks or sum(counts) != budget or checks[-1]["after_search"] != stop:
