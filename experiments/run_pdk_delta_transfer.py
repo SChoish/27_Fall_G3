@@ -75,13 +75,14 @@ class PDKMeter(Development):
         return result
 
 
-def run_trial(folder, domain, seed, arm, meter, source, cost, *, proactive_center=False):
+def run_trial(folder, domain, seed, arm, meter, source, cost, *, proactive_center=False, linear_directions=False):
     path = folder / f"{seed}-{arm}.json"
     if path.exists():
         return read(path)
     started = perf_counter()
     proposal_time = selection_time = 0.
-    optimizer = AnchorSearch(seed, source, stress_slots=meter.stress_slots, proactive_center=proactive_center)
+    optimizer = AnchorSearch(seed, source, stress_slots=meter.stress_slots,
+                             proactive_center=proactive_center, linear_directions=linear_directions)
     starts = initial(domain, seed)
     trace, checks = [], []
     for step in range(1, 19):
@@ -195,6 +196,8 @@ def run(args):
         raise ValueError("Crosstalk recovery requires bounded RX and separate development and holdout roots")
     if args.early_center and (not stress or set(args.methods) != {TARGET, "contrast"}):
         raise ValueError("Early center transfer requires a matched target-only and contrastive stress comparison")
+    if args.linear_directions and not args.early_center:
+        raise ValueError("Matched linear directions require --early-center")
     layout = development_layout(root, indices, args.stress_development_seed)
     test_cases = [frames[-1] for frames in development_frames(domain, layout)["search"]]
     models, cost, provenance = load_models(args.models, domain, test_cases, args.methods, args.device,
@@ -221,6 +224,8 @@ def run(args):
         protocol["budget_checkpoints"] = list(CHECKPOINTS)
         protocol["code"]["experiments/serdes_budget_checkpoints.py"] = d.file_hash(
             "experiments/serdes_budget_checkpoints.py")
+    if args.linear_directions:
+        protocol["candidate_generation"] = "constrained_linear_directions"
     freeze(args.output / "protocol.json", protocol)
     work = [(seed, arm) for seed in args.seeds for arm in args.methods]
     with ThreadPoolExecutor(max_workers=args.workers) as spice:
@@ -230,7 +235,8 @@ def run(args):
         with ThreadPoolExecutor(max_workers=len(work)) as optimizers:
             runs = list(optimizers.map(
                 lambda item: run_trial(args.output / "runs", domain, *item, meter, models.get(item[1]),
-                                       cost if item[1] != TARGET else 0, proactive_center=args.early_center), work))
+                                       cost if item[1] != TARGET else 0, proactive_center=args.early_center,
+                                       linear_directions=args.linear_directions), work))
 
     locks = {"designs": {}, "runs": [], "initial": []}
     for r in runs:
@@ -284,6 +290,8 @@ if __name__ == "__main__":
     parser.add_argument("--rx-policy", choices=QUADRATIC_RX_POLICIES, default=PRIMARY_RX)
     parser.add_argument("--stress-development-seed", type=int)
     parser.add_argument("--early-center", action="store_true")
+    parser.add_argument("--linear-directions", action="store_true",
+                        help="Add energy-minimizing steps subject to local margin constraints")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--development-only", action="store_true")

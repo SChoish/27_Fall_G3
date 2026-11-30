@@ -18,6 +18,7 @@ from experiments.tx_pdk_three_lane import cases_for
 def verify(folder, protocol, lock, data, domain):
     rx_policy = protocol.get("rx_policy", PRIMARY_RX)
     proactive = protocol.get("center_transfer") == "proactive"
+    directions = protocol.get("candidate_generation") == "constrained_linear_directions"
     stress_slots = set(protocol["holdout"].get("stress_slots", []))
     if stress_slots and stress_slots != set(STRESS_HOLDOUT):
         raise ValueError("Different held-out stress allocation")
@@ -57,9 +58,13 @@ def verify(folder, protocol, lock, data, domain):
             if len(visit["weights"]) != (4 if stress_slots else 3) or any(
                     not 0 <= w <= 1 for w in visit["weights"]):
                 raise ValueError("Invalid source mixture weights")
-            if stress_slots and (any(visit["weights"][:3]) or
-                                 (visit["weights"][3] and visit["center_recovery"] == proactive)):
+            first = 1 if directions else 0
+            if stress_slots and (any(visit["weights"][first:3]) or
+                                 (any(visit["weights"]) and visit["center_recovery"] == proactive)):
                 raise ValueError("Source influenced a response outside the declared center-lane policy")
+            if directions and (not 0 <= visit["direction_candidates"] <= 2 or
+                               (visit["direction_selected"] and not visit["direction_candidates"])):
+                raise ValueError("Inconsistent linear direction trace")
             weights[arm].append(visit["weights"])
         timing[arm].append(run["timing"])
     episodes = data["measurements"]
@@ -196,6 +201,7 @@ def phase_failure_diagnostics(episodes):
 
 
 def stress_diagnostics(folder, protocol, lock, data):
+    directions = protocol.get("candidate_generation") == "constrained_linear_directions"
     stress_slots = set(protocol["holdout"]["stress_slots"])
     proactive = protocol.get("center_transfer") == "proactive"
     channels = {(r["design"], r["channel"]): r["measurement"] for r in data["measurements"]}
@@ -213,7 +219,10 @@ def stress_diagnostics(folder, protocol, lock, data):
             target.setdefault("proactive_source_active", 0)
             target.setdefault("proactive_source_active_to68", 0)
         for decision in run["decisions"]:
-            if proactive and not decision["center_recovery"] and decision["weights"][3] > 0.:
+            if directions:
+                target["direction_proposals"] = target.get("direction_proposals", 0) + decision["direction_candidates"]
+                target["direction_selections"] = target.get("direction_selections", 0) + decision["direction_selected"]
+            if proactive and not decision["center_recovery"] and any(decision["weights"]):
                 target["proactive_source_active"] += 1
                 target["proactive_source_active_to68"] += decision["observed"] < 13
             if not decision["center_recovery"]:
@@ -295,6 +304,10 @@ def report(folder, models, output, gf):
     if proactive:
         lines[0] = "# 교차 PDK SerDes 중앙 레인 변화량과 68회 탐색"
         lines[2] += " 전이 모델은 소스에서 실측한 중앙 레인 마진 변화량으로 에너지 절감 후보를 미리 순위화했다."
+    if protocol.get("candidate_generation") == "constrained_linear_directions":
+        lines[0] = "# 제약을 만족하는 사이징 방향과 68회 탐색"
+        lines[2] += (" 두 방법 모두 에너지를 줄이는 선형 방향을 추가하고, 전이군은 "
+                     "실측 오차가 감소할 때 소스 에너지와 중앙 마진 민감도를 합쳤다.")
     n = len(protocol["seeds"])
     for method, r in data["methods"].items():
         v = r["median_initial_energy_reduction"]
@@ -345,6 +358,11 @@ def report(folder, models, output, gf):
                 used = repairs["contrast"]
                 lines += ["", f"양의 소스 가중치를 쓴 일반 제안은 68회까지 "
                           f"{used['proactive_source_active_to68']}개, 전체에서 {used['proactive_source_active']}개였다."]
+                if protocol.get("candidate_generation") == "constrained_linear_directions":
+                    lines += ["", "| 방법 | 추가 선형 후보 수 | 실제 측정에 선택된 선형 후보 수 |",
+                              "|---|---:|---:|"]
+                    for arm, row in repairs.items():
+                        lines.append(f"| {arm} | {row['direction_proposals']} | {row['direction_selections']} |")
         if phase_failures:
             lines += ["", "## 독립 검증에서 실패한 채널", "",
                       f"독립 패킷의 저장 파형을 코드 {CODES[0]}–{CODES[-1]} 전체에서 재채점했다. "

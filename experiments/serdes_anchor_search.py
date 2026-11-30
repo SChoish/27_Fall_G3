@@ -1,5 +1,6 @@
 """Budgeted local change prediction around a long-validated SerDes design."""
 import numpy as np
+from scipy.optimize import linprog
 from scipy.spatial.distance import cdist
 from scipy.stats import qmc
 
@@ -67,6 +68,23 @@ def long_prediction(short_dx, long_center, penalty, distances):
     return np.c_[long_center[0] + short_dx[:, 0], quality.reshape(n, -1)]
 
 
+def constrained_move(anchor, radius, gradients, slack, penalty):
+    """Minimize log-energy change; t bounds the infinity norm of the move."""
+    dimension = len(anchor)
+    identity = np.eye(dimension)
+    bounds = list(zip(np.maximum(-anchor, -radius), np.minimum(1 - anchor, radius)))
+    bounds.append((0., radius))
+    norm_constraints = np.c_[np.vstack((identity, -identity)), -np.ones(2 * dimension)]
+    quality_constraints = np.c_[-gradients[:, 1:].T, penalty]
+    fit = linprog(np.r_[gradients[:, 0], 0.],
+                  A_ub=np.vstack((quality_constraints, norm_constraints)),
+                  b_ub=np.r_[slack, np.zeros(2 * dimension)],
+                  bounds=bounds, method="highs")
+    if fit.success and fit.fun < -1e-8:
+        return fit.x[:-1]
+    return None
+
+
 class ChangeMixer:
     """Mix source and target predictions separately for energy, margin and overshoot."""
     def __init__(self, dimension, groups=None):
@@ -100,11 +118,12 @@ class ChangeMixer:
 
 
 class AnchorSearch:
-    def __init__(self, seed, source=None, *, stress_slots=(), proactive_center=False):
+    def __init__(self, seed, source=None, *, stress_slots=(), proactive_center=False, linear_directions=False):
         self.seed, self.source = seed, source
         self.radius = INIT_RADIUS
         self.stress_slots = tuple(stress_slots)
         self.proactive_center = proactive_center
+        self.linear_directions = linear_directions
         self.recovery = False
         penalty = PENALTY if not self.stress_slots else np.r_[PENALTY, PENALTY[0]]
         self.penalty = np.broadcast_to(penalty, (8, len(penalty))).copy()
@@ -185,6 +204,24 @@ class AnchorSearch:
             return int(measured[closest_rank(scores)[0]]), None
         return 0, None
 
+    def direction_candidates(self, anchor, history, gradients, long_center, predict_source, weights):
+        if predict_source is not None and weights.any():
+            axes = .01 * np.eye(len(anchor))
+            lower = np.maximum(anchor - axes, 0.)
+            upper = np.minimum(anchor + axes, 1.)
+            prior = predict_source(np.vstack((lower, upper)))
+            below, above = np.split(prior, 2)
+            prior_gradient = (above - below) / np.diag(upper - lower)[:, None]
+            gradients = gradients + prior_gradient * weights
+        long_gradients = np.column_stack((gradients[:, 0], np.repeat(
+            gradients[:, 1:].reshape(len(anchor), 4, -1), 2, axis=1).reshape(len(anchor), -1)))
+        slack = self.guarded(long_center[None, :])[0, 1:]
+        step = constrained_move(anchor, self.radius, long_gradients, slack, self.penalty.ravel())
+        if step is None:
+            return np.empty((0, len(anchor)))
+        points = np.clip(anchor + np.array([[1.], [.5]]) * step, 0., 1.)
+        return points[cdist(points, history, metric="chebyshev").min(axis=1) > 1e-7]
+
     def ask(self, trace, checks):
         rng = np.random.default_rng([self.seed, len(trace), 915])
         history = np.array([row["point"] for row in trace])
@@ -199,6 +236,7 @@ class AnchorSearch:
             raise ValueError("Local candidate set exhausted")
         weights = np.zeros(self.mixer.loss.shape[1])
         pending = None
+        bank_size = len(pool)
         use_source = self.source is not None and (
             not self.stress_slots or self.recovery != self.proactive_center)
         if len(measured) < 3:
@@ -208,19 +246,35 @@ class AnchorSearch:
             center = numbers[index]
             obs = np.stack([numbers[i] for i in measured])
             dx, dy = history[measured] - a, obs - center
-            steps = pool - a
-            t0 = steps @ local_fit(dx, dy)
-            t1 = t0
+            target_fit = local_fit(dx, dy)
+            residual_fit = target_fit
+            source_prediction = None
             if use_source:
-                posterior = self.source_delta(a, history[measured])
+                def source_prediction(points):
+                    return self.source_delta(a, points)
+
+                posterior = source_prediction(history[measured])
                 if not self.initialized_mixer:
                     self.mixer.initialize(dx, dy, posterior, center)
                     self.initialized_mixer = True
-                t1 = self.source_delta(a, pool) + steps @ local_fit(dx, dy - posterior)
+                residual_fit = local_fit(dx, dy - posterior)
                 weights = self.mixer.weights()
                 if self.stress_slots:
-                    weights[:3] = 0.
-            delta = t0 + (t1 - t0) * weights[self.mixer.groups]
+                    weights[1:3] = 0.
+                    if not self.linear_directions:
+                        weights[0] = 0.
+            response_weights = weights[self.mixer.groups]
+            blended_fit = target_fit + (residual_fit - target_fit) * response_weights
+            if self.linear_directions and longer is not None and not self.recovery:
+                proposals = self.direction_candidates(a, history, blended_fit, longer,
+                                                     source_prediction, response_weights)
+                if len(proposals):
+                    novel = cdist(proposals, pool, metric="chebyshev").min(axis=1) > 1e-7
+                    pool = np.vstack((pool, proposals[novel]))
+            steps = pool - a
+            t0 = steps @ target_fit
+            t1 = t0 if source_prediction is None else source_prediction(pool) + steps @ residual_fit
+            delta = t0 + (t1 - t0) * response_weights
             distances = np.max(np.abs(steps), axis=1)
             projected = center + delta if longer is None else long_prediction(delta, longer, self.penalty, distances)
             pick = self.pick(projected, center[0] if longer is None else longer[0])
@@ -232,6 +286,8 @@ class AnchorSearch:
                                    anchor_is_long_pass=longer is not None, radius=self.radius,
                                    distance=float(np.max(np.abs(pool[pick] - a))),
                                    predicted_worst_slack=estimate, weights=weights.tolist()))
+        if self.linear_directions:
+            self.decisions[-1].update(direction_candidates=len(pool) - bank_size, direction_selected=pick >= bank_size)
         if self.stress_slots:
             self.decisions[-1]["center_recovery"] = self.recovery
             if len(measured) >= 3:

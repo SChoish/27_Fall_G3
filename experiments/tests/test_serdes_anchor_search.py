@@ -8,7 +8,9 @@ import numpy as np
 from experiments.collect_tx_deltas import outputs
 from experiments.run_serdes_seven import fingerprint, run_arm
 from experiments.run_pdk_delta_transfer import development_frames, development_layout
-from experiments.serdes_anchor_search import EARLY, LATE, SCHEDULES, AnchorSearch, ChangeMixer, long_prediction
+from experiments.serdes_anchor_search import (
+    EARLY, LATE, SCHEDULES, AnchorSearch, ChangeMixer, constrained_move, long_prediction,
+)
 from experiments.serdes_budget_checkpoints import checkpoint_locks
 from experiments.tests.test_serdes_response_search import SyntheticMeter
 
@@ -43,6 +45,31 @@ class AnchorSearchTests(TestCase):
         self.assertGreater(weights[0], 0.)
         self.assertEqual(weights[1], 0.)
         self.assertGreater(weights[2], 0.)
+
+    def test_constrained_direction_spends_margin_reserve_without_crossing_floor(self):
+        # Shrinking the first control saves more energy, but consumes margin.
+        anchor = np.array([.5, .5])
+        gradients = np.array([[2., 1.], [1., 0.]])
+        move = constrained_move(anchor, .1, gradients, np.array([.07]), np.array([.2]))
+        np.testing.assert_allclose(move, [-.05, -.1], atol=1e-10)
+
+    def test_source_derivatives_use_legal_one_sided_points_at_bounds(self):
+        search = AnchorSearch(70, stress_slots=(2, 3), linear_directions=True)
+        anchor = np.array([0., 1.])
+        history = anchor[None, :]
+        gradients = np.zeros((2, 13))
+        gradients[:, 0] = [-1., 0.]
+        long_center = np.ones(25)
+        weights = np.r_[1., np.zeros(12)]
+
+        def source(points):
+            self.assertTrue(((points >= 0.) & (points <= 1.)).all())
+            delta = np.zeros((len(points), 13))
+            delta[:, 0] = (points - anchor) @ np.array([2., 1.])
+            return delta
+
+        points = search.direction_candidates(anchor, history, gradients, long_center, source, weights)
+        np.testing.assert_allclose(points, [[0., .9], [0., .95]], atol=1e-10)
 
     def test_failed_long_packet_cannot_replace_anchor(self):
         a, b = [.5] * 6, [.55] * 6

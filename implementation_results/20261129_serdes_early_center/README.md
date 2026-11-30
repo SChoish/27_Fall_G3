@@ -53,3 +53,31 @@ python -m experiments.report_pdk_delta_transfer --gf-model "$replay/gf180_tt.spi
   --models "$replay/campaigns/serdes_center_source_job/models" \\
   --run "$replay/campaigns/serdes_gf_early_center" --output "$replay/report"
 ```
+
+## 제약을 반영한 후보 방향
+
+`--linear-directions`를 추가하면 두 방법 모두 긴 개발 검사를 통과한 TX에서
+에너지를 줄이는 국소 선형 방향을 풉니다. 변수별 합법 범위, 탐색 반경,
+채널·패킷별 마진 및 오버슈트 여유를 제약으로 둡니다. 짧은 평가에서 추정한
+변화량은 같은 채널의 두 긴 패킷에 각각 적용합니다. 이동 거리에 비례하는 기존
+안전 여유와 스트레스 중앙 레인의 0.02 V/VDD 여유도 선형 문제에 넣습니다.
+
+전이군은 같은 소스 체크포인트의 로그 에너지와 중앙 마진 민감도를 사용합니다.
+수치 미분은 정규화 로그 좌표에서 폭 0.01을 사용하고 합법 범위의 끝에서는
+한쪽 차분을 사용합니다. 본래 예측 오차 추적에서 이득이 관측된 출력에만 소스
+가중치를 적용합니다. 선형 문제가 찾은 이동과 그 절반을 기존 후보에 추가한 뒤
+전체 후보를 다시 점수화합니다. 소스 예측을 쓰는 경우 이 단계에서 실제 비선형
+모형을 평가합니다. 최초 긴 합격점 확보 전과 실패 후 복구에서는 기존 후보 생성
+규칙을 씁니다. 판정은 기존 68회·96회 잠금과 독립 16채널을 사용합니다.
+
+위 실행의 옵션에 `--linear-directions`를 넣고 새 결과 경로를 지정합니다.
+파일 `protocol.json`에 후보 생성 규칙이 저장되고 각 질의에 `direction_candidates`,
+`direction_selected`가 기록됩니다. 아래 예시의 새 탐색 seed와 holdout은
+앞의 표를 낸 설정과 다릅니다.
+
+```bash
+python -m experiments.run_pdk_delta_transfer --domain gf180_split --gf-model "$model/gf180_tt.spice" \
+  --models campaigns/serdes_center_models --rx-policy quadratic_bounded --methods target_only contrast \
+  --early-center --linear-directions --stress-development-seed 49131 --holdout-seed 49136 \
+  --seeds 121 122 123 124 125 --workers 12 --output campaigns/serdes_gf_constrained_directions
+```
