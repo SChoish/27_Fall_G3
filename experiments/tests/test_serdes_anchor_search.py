@@ -94,6 +94,24 @@ class AnchorSearchTests(TestCase):
         search.observe_direction(np.array([.9]), dict(step_l1=.05, direction_l1_budget=.05), True)
         self.assertEqual(search.direction_radius, .0625)
 
+    def test_backtracking_uses_one_half_step_after_an_energy_saving_stress_failure(self):
+        search = AnchorSearch(70, stress_slots=(2, 3), proactive_center=True, linear_directions=True,
+                              calibrated_directions=True, backtrack_directions=True)
+        anchor, trial = [.5] * 7, [.4, *([.5] * 6)]
+        good = dict(energy=2., margin=.15, overshoot=.1, lane_margins=[.15, .2, .2])
+        failed = dict(good, energy=1.9, margin=.04, lane_margins=[.04, .2, .2])
+        short = dict(labels=[0., 0.], feasible=True, energy=2., packets=[good] * 4)
+        long = dict(short, packets=[good] * 8)
+        trace = [dict(design=x, point=x, measurement=short) for x in (anchor, [.7] * 7, [.3] * 7)]
+        trace.append(dict(design=trial, point=trial, measurement=dict(short, feasible=False, packets=[failed] * 4)))
+        search.direction_pending = (np.log(2.), np.log(.95))
+        search.decisions.append(dict(anchor=1, step_l1=.1, direction_l1_budget=.1))
+        search.observe_short(trace)
+        point = search.ask(trace, [dict(design=anchor, measurement=long)])
+        np.testing.assert_allclose(point, [.45, *([.5] * 6)], atol=1e-12)
+        self.assertTrue(search.decisions[-1]["backtracked"])
+        self.assertIsNone(search.backtrack_move)
+
     def test_failed_long_packet_cannot_replace_anchor(self):
         a, b = [.5] * 6, [.55] * 6
         first = dict(energy=.2, feasible=True, labels=[0., 0.], packets=[

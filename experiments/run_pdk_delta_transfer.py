@@ -76,7 +76,7 @@ class PDKMeter(Development):
 
 
 def run_trial(folder, domain, seed, arm, meter, source, cost, *, proactive_center=False, linear_directions=False,
-              calibrated_directions=False):
+              calibrated_directions=False, backtrack_directions=False):
     path = folder / f"{seed}-{arm}.json"
     if path.exists():
         return read(path)
@@ -84,7 +84,7 @@ def run_trial(folder, domain, seed, arm, meter, source, cost, *, proactive_cente
     proposal_time = selection_time = 0.
     optimizer = AnchorSearch(seed, source, stress_slots=meter.stress_slots,
                              proactive_center=proactive_center, linear_directions=linear_directions,
-                             calibrated_directions=calibrated_directions)
+                             calibrated_directions=calibrated_directions, backtrack_directions=backtrack_directions)
     starts = initial(domain, seed)
     trace, checks = [], []
     for step in range(1, 19):
@@ -198,7 +198,8 @@ def run(args):
         raise ValueError("Crosstalk recovery requires bounded RX and separate development and holdout roots")
     if args.early_center and (not stress or set(args.methods) != {TARGET, "contrast"}):
         raise ValueError("Early center transfer requires a matched target-only and contrastive stress comparison")
-    directions = args.linear_directions or args.calibrated_directions
+    calibrated = args.calibrated_directions or args.backtrack_directions
+    directions = args.linear_directions or calibrated
     if directions and not args.early_center:
         raise ValueError("Matched linear directions require --early-center")
     layout = development_layout(root, indices, args.stress_development_seed)
@@ -227,7 +228,9 @@ def run(args):
         protocol["budget_checkpoints"] = list(CHECKPOINTS)
         protocol["code"]["experiments/serdes_budget_checkpoints.py"] = d.file_hash(
             "experiments/serdes_budget_checkpoints.py")
-    if args.calibrated_directions:
+    if args.backtrack_directions:
+        protocol["candidate_generation"] = "backtracking_linear_directions"
+    elif calibrated:
         protocol["candidate_generation"] = "calibrated_linear_directions"
     elif directions:
         protocol["candidate_generation"] = "constrained_linear_directions"
@@ -241,7 +244,8 @@ def run(args):
             runs = list(optimizers.map(
                 lambda item: run_trial(args.output / "runs", domain, *item, meter, models.get(item[1]),
                                        cost if item[1] != TARGET else 0, proactive_center=args.early_center,
-                                       linear_directions=directions, calibrated_directions=args.calibrated_directions), work))
+                                       linear_directions=directions, calibrated_directions=calibrated,
+                                       backtrack_directions=args.backtrack_directions), work))
 
     locks = {"designs": {}, "runs": [], "initial": []}
     for r in runs:
@@ -300,6 +304,8 @@ if __name__ == "__main__":
                            help="Add energy-minimizing steps subject to local margin constraints")
     direction.add_argument("--calibrated-directions", action="store_true",
                            help="Calibrate the total length of constrained steps against short target measurements")
+    direction.add_argument("--backtrack-directions", action="store_true",
+                           help="Add one measured half-step after an energy-saving step fails the stress margin")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--development-only", action="store_true")

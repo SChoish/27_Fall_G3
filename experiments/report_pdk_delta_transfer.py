@@ -14,7 +14,8 @@ from experiments.serdes_phase_measure import BOUNDED_RX, MARGIN_MIN, PRIMARY_RX,
 from experiments.collect_tx_deltas import domains, initial
 from experiments.tx_pdk_three_lane import cases_for
 
-LINEAR_GENERATORS = {"constrained_linear_directions", "calibrated_linear_directions"}
+CALIBRATED_GENERATORS = {"calibrated_linear_directions", "backtracking_linear_directions"}
+LINEAR_GENERATORS = {"constrained_linear_directions", *CALIBRATED_GENERATORS}
 
 
 def verify(folder, protocol, lock, data, domain):
@@ -68,11 +69,17 @@ def verify(folder, protocol, lock, data, domain):
             if directions and (not 0 <= visit["direction_candidates"] <= 2 or
                                (visit["direction_selected"] and not visit["direction_candidates"])):
                 raise ValueError("Inconsistent linear direction trace")
-            if generator == "calibrated_linear_directions" and visit["direction_l1_budget"] is not None and (
+            if generator in CALIBRATED_GENERATORS and visit["direction_l1_budget"] is not None and (
                     not 0 < visit["direction_l1_budget"] <= visit["radius"] or
                     visit["step_l1"] > visit["direction_l1_budget"] + 1e-12 or
                     "direction_radius_after_short" not in visit):
                 raise ValueError("Inconsistent calibrated direction trace")
+            if generator == "backtracking_linear_directions" and visit["backtracked"]:
+                step = visit["observed"]
+                a = trace[visit["anchor"] - 1]["point"]
+                b, c = (trace[i]["point"] for i in (step - 1, step))
+                if not visit["center_recovery"] or max(abs(z - (x + y) / 2) for x, y, z in zip(a, b, c)) > 1e-12:
+                    raise ValueError("Backtrack did not measure a half step in center-lane recovery")
             weights[arm].append(visit["weights"])
         timing[arm].append(run["timing"])
     episodes = data["measurements"]
@@ -316,8 +323,10 @@ def report(folder, models, output, gf):
         lines[0] = "# 제약을 만족하는 사이징 방향과 68회 탐색"
         lines[2] += (" 두 방법 모두 에너지를 줄이는 선형 방향을 추가하고, 전이군은 "
                      "실측 오차가 감소할 때 소스 에너지와 중앙 마진 민감도를 합쳤다.")
-    if protocol.get("candidate_generation") == "calibrated_linear_directions":
+    if protocol.get("candidate_generation") in CALIBRATED_GENERATORS:
         lines[2] += " 선형 후보는 짧은 패킷과 긴 패킷의 마진을 따로 제한하고, 짧은 SPICE 실측에 맞춰 총 변화량을 조정했다."
+    if protocol.get("candidate_generation") == "backtracking_linear_directions":
+        lines[2] += " 에너지 감소와 중앙 마진 미달이 함께 관측되면 같은 기준점에서 절반의 이동을 다음 탐색에서 확인했다."
     n = len(protocol["seeds"])
     for method, r in data["methods"].items():
         v = r["median_initial_energy_reduction"]

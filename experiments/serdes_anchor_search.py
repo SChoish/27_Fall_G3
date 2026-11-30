@@ -132,15 +132,17 @@ class ChangeMixer:
 
 class AnchorSearch:
     def __init__(self, seed, source=None, *, stress_slots=(), proactive_center=False, linear_directions=False,
-                 calibrated_directions=False):
+                 calibrated_directions=False, backtrack_directions=False):
         self.seed, self.source = seed, source
         self.radius = INIT_RADIUS
         self.stress_slots = tuple(stress_slots)
         self.proactive_center = proactive_center
         self.linear_directions = linear_directions
         self.calibrated_directions = calibrated_directions
+        self.backtrack_directions = backtrack_directions
         self.direction_radius = INIT_RADIUS
         self.direction_pending = None
+        self.backtrack_move = None
         self.recovery = False
         penalty = PENALTY if not self.stress_slots else np.r_[PENALTY, PENALTY[0]]
         self.penalty = np.broadcast_to(penalty, (8, len(penalty))).copy()
@@ -262,6 +264,14 @@ class AnchorSearch:
         a = history[index]
         passing = [r for r in checks if r["measurement"]["feasible"] and r["design"] != trace[index]["design"]]
         reserves = [(a + history[self.index(trace, r["design"])]) / 2 for r in passing]
+        backtrack = None
+        if self.backtrack_move is not None and self.recovery and longer is not None:
+            origin, trial = self.backtrack_move
+            if (np.array_equal(origin, a) and np.max(np.abs(trial - a)) <= self.radius + 1e-12 and
+                    np.min(np.max(np.abs(history - trial), axis=1)) > 1e-7):
+                backtrack = trial
+                reserves.insert(0, trial)
+        self.backtrack_move = None
         calibrated = self.calibrated_directions and longer is not None and not self.recovery
         total_radius = min(self.direction_radius, self.radius) if calibrated else None
         pool = candidates(a, self.radius, history, rng, self.retry, reserves, total_radius=total_radius)
@@ -310,7 +320,9 @@ class AnchorSearch:
             delta = t0 + (t1 - t0) * response_weights
             distances = np.max(np.abs(steps), axis=1)
             projected = center + delta if longer is None else long_prediction(delta, longer, self.penalty, distances)
-            if calibrated:
+            if backtrack is not None:
+                pick = int(np.argmin(np.max(np.abs(pool - backtrack), axis=1)))
+            elif calibrated:
                 short_slack = center[1:] + delta[:, 1:] - self.short_requirement(center)
                 short_slack[np.abs(short_slack) < 1e-10] = 0.
                 pick = int(closest_rank(np.c_[self.guarded(projected), short_slack])[0])
@@ -332,6 +344,8 @@ class AnchorSearch:
         if self.calibrated_directions:
             self.decisions[-1].update(direction_l1_budget=total_radius,
                                       step_l1=float(np.abs(pool[pick] - a).sum()))
+        if self.backtrack_directions:
+            self.decisions[-1]["backtracked"] = backtrack is not None
         if self.stress_slots:
             self.decisions[-1]["center_recovery"] = self.recovery
             if len(measured) >= 3:
@@ -363,6 +377,9 @@ class AnchorSearch:
         decision["short_pass"] = row["measurement"]["feasible"]
         decision["observed_worst_slack"] = None if actual is None else float(actual[1:].min())
         if self.direction_pending is not None:
+            if (self.backtrack_directions and self.stress_failed(actual) and
+                    actual[0] < self.direction_pending[0]):
+                self.backtrack_move = (anchor, (anchor + point) / 2)
             self.observe_direction(actual, decision, decision["short_pass"])
         self.pending = None
         self.recovery = self.stress_failed(actual)

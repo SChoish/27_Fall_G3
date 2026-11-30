@@ -87,12 +87,14 @@ python -m experiments.run_pdk_delta_transfer --domain gf180_split --gf-model "$m
 
 `--calibrated-directions`는 확인된 긴 검증 기준점 주변에서 정규화한 사이징 변화량의 절댓값 합을 제한합니다. 이 한도는 기존 후보군과 선형계획 후보 모두에 적용됩니다. 후보 선택에는 짧은 패킷과 긴 패킷의 제약 여유를 각각 사용합니다. 각 짧은 실측 후 제약 미달 또는 예측한 에너지 절감의 25% 미만이면 총 변화량 한도를 절반으로 줄입니다. 한도를 거의 다 썼고 제약을 충족했으며 예측 절감의 75% 이상을 달성한 경우에는 한도를 25% 늘립니다. 중앙 레인 마진 복구는 기존 규칙을 사용합니다.
 
+`--backtrack-directions`는 같은 보정에 절반 이동 확인을 추가합니다. 짧은 실측에서 에너지 감소와 중앙 레인 마진 미달이 동시에 관측되면, 같은 기준점이 유지되는 경우에만 다음 탐색 슬롯에서 해당 이동의 절반을 한 번 측정합니다. 확인에는 기존 탐색 슬롯을 사용합니다.
+
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m experiments.run_pdk_delta_transfer \
   --domain gf180_split --gf-model /path/to/gf180_tt.spice \
   --models /path/to/serdes_center_source_job/models \
   --methods target_only contrast --rx-policy quadratic_bounded \
-  --early-center --calibrated-directions --stress-development-seed 49131 \
+  --early-center --backtrack-directions --stress-development-seed 49131 \
   --seeds 121 --holdout-seed 49136 --device cpu --workers 12 \
   --output runs/calibrated_directions_121
 ```
