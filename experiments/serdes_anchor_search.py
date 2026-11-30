@@ -36,7 +36,7 @@ def local_fit(dx, dy):
     return np.linalg.solve(gram, rhs) * scale
 
 
-def candidates(anchor, radius, history, rng, retries=(), reserves=()):
+def candidates(anchor, radius, history, rng, retries=(), reserves=(), *, total_radius=None):
     dim = len(anchor)
     axes = np.concatenate((np.eye(dim), -np.eye(dim)))
     axis_sets = rng.choice(dim, size=(24, 1))
@@ -50,6 +50,10 @@ def candidates(anchor, radius, history, rng, retries=(), reserves=()):
     steps = np.vstack((directions, .5 * directions, .75 * sobol))
     extra = [np.asarray(x) for x in (*retries, *reserves) if np.max(np.abs(x - anchor)) <= radius + 1e-12]
     points = np.clip(np.vstack((*extra, anchor + radius * steps)), 0., 1.)
+    if total_radius is not None:
+        moves = points - anchor
+        scale = np.minimum(1., total_radius / np.maximum(np.abs(moves).sum(axis=1), 1e-12))
+        points = anchor + scale[:, None] * moves
     _, unique = np.unique(points.round(10), axis=0, return_index=True)
     points = points[np.sort(unique)]
     return points[cdist(points, history, metric="chebyshev").min(axis=1) > 1e-7]
@@ -68,7 +72,7 @@ def long_prediction(short_dx, long_center, penalty, distances):
     return np.c_[long_center[0] + short_dx[:, 0], quality.reshape(n, -1)]
 
 
-def constrained_move(anchor, radius, gradients, slack, penalty):
+def constrained_move(anchor, radius, gradients, slack, penalty, *, total_radius=None):
     """Minimize log-energy change; t bounds the infinity norm of the move."""
     dimension = len(anchor)
     identity = np.eye(dimension)
@@ -76,12 +80,21 @@ def constrained_move(anchor, radius, gradients, slack, penalty):
     bounds.append((0., radius))
     norm_constraints = np.c_[np.vstack((identity, -identity)), -np.ones(2 * dimension)]
     quality_constraints = np.c_[-gradients[:, 1:].T, penalty]
-    fit = linprog(np.r_[gradients[:, 0], 0.],
-                  A_ub=np.vstack((quality_constraints, norm_constraints)),
-                  b_ub=np.r_[slack, np.zeros(2 * dimension)],
-                  bounds=bounds, method="highs")
+    objective = np.r_[gradients[:, 0], 0.]
+    constraints = np.vstack((quality_constraints, norm_constraints))
+    limits = np.r_[slack, np.zeros(2 * dimension)]
+    if total_radius is not None:
+        # u_i bounds |step_i| so simultaneous width changes consume one budget.
+        constraints = np.pad(constraints, ((0, 0), (0, dimension)))
+        abs_bounds = np.c_[np.vstack((identity, -identity)), np.zeros(2 * dimension),
+                           -np.vstack((identity, identity))]
+        constraints = np.vstack((constraints, abs_bounds, np.r_[np.zeros(dimension + 1), np.ones(dimension)]))
+        limits = np.r_[limits, np.zeros(2 * dimension), total_radius]
+        bounds += [(0., total_radius)] * dimension
+        objective = np.r_[objective, np.zeros(dimension)]
+    fit = linprog(objective, A_ub=constraints, b_ub=limits, bounds=bounds, method="highs")
     if fit.success and fit.fun < -1e-8:
-        return fit.x[:-1]
+        return fit.x[:dimension]
     return None
 
 
@@ -118,12 +131,16 @@ class ChangeMixer:
 
 
 class AnchorSearch:
-    def __init__(self, seed, source=None, *, stress_slots=(), proactive_center=False, linear_directions=False):
+    def __init__(self, seed, source=None, *, stress_slots=(), proactive_center=False, linear_directions=False,
+                 calibrated_directions=False):
         self.seed, self.source = seed, source
         self.radius = INIT_RADIUS
         self.stress_slots = tuple(stress_slots)
         self.proactive_center = proactive_center
         self.linear_directions = linear_directions
+        self.calibrated_directions = calibrated_directions
+        self.direction_radius = INIT_RADIUS
+        self.direction_pending = None
         self.recovery = False
         penalty = PENALTY if not self.stress_slots else np.r_[PENALTY, PENALTY[0]]
         self.penalty = np.broadcast_to(penalty, (8, len(penalty))).copy()
@@ -166,6 +183,10 @@ class AnchorSearch:
         return bool(values is not None and self.stress_slots and
                     min(values[self.stress_columns(len(values))]) < 0.)
 
+    def short_requirement(self, short_center):
+        reserve = short_center - self.guarded(short_center[None, :])[0]
+        return np.clip(short_center[1:], 0., reserve[1:])
+
     def source_delta(self, anchor, points):
         prior = self.source(anchor, points)
         if not self.stress_slots:
@@ -204,7 +225,8 @@ class AnchorSearch:
             return int(measured[closest_rank(scores)[0]]), None
         return 0, None
 
-    def direction_candidates(self, anchor, history, gradients, long_center, predict_source, weights):
+    def direction_candidates(self, anchor, history, gradients, long_center, predict_source, weights,
+                             short_center=None):
         if predict_source is not None and weights.any():
             axes = .01 * np.eye(len(anchor))
             lower = np.maximum(anchor - axes, 0.)
@@ -216,7 +238,16 @@ class AnchorSearch:
         long_gradients = np.column_stack((gradients[:, 0], np.repeat(
             gradients[:, 1:].reshape(len(anchor), 4, -1), 2, axis=1).reshape(len(anchor), -1)))
         slack = self.guarded(long_center[None, :])[0, 1:]
-        step = constrained_move(anchor, self.radius, long_gradients, slack, self.penalty.ravel())
+        penalty = self.penalty.ravel()
+        total_radius = None
+        if self.calibrated_directions:
+            long_gradients = np.column_stack((long_gradients, gradients[:, 1:]))
+            # Do not demand the reserve on a short anchor that already falls inside it.
+            short_slack = short_center[1:] - self.short_requirement(short_center)
+            slack = np.r_[slack, short_slack]
+            penalty = np.r_[penalty, np.zeros(len(short_slack))]
+            total_radius = min(self.direction_radius, self.radius)
+        step = constrained_move(anchor, self.radius, long_gradients, slack, penalty, total_radius=total_radius)
         if step is None:
             return np.empty((0, len(anchor)))
         points = np.clip(anchor + np.array([[1.], [.5]]) * step, 0., 1.)
@@ -231,7 +262,9 @@ class AnchorSearch:
         a = history[index]
         passing = [r for r in checks if r["measurement"]["feasible"] and r["design"] != trace[index]["design"]]
         reserves = [(a + history[self.index(trace, r["design"])]) / 2 for r in passing]
-        pool = candidates(a, self.radius, history, rng, self.retry, reserves)
+        calibrated = self.calibrated_directions and longer is not None and not self.recovery
+        total_radius = min(self.direction_radius, self.radius) if calibrated else None
+        pool = candidates(a, self.radius, history, rng, self.retry, reserves, total_radius=total_radius)
         if not len(pool):
             raise ValueError("Local candidate set exhausted")
         weights = np.zeros(self.mixer.loss.shape[1])
@@ -267,7 +300,7 @@ class AnchorSearch:
             blended_fit = target_fit + (residual_fit - target_fit) * response_weights
             if self.linear_directions and longer is not None and not self.recovery:
                 proposals = self.direction_candidates(a, history, blended_fit, longer,
-                                                     source_prediction, response_weights)
+                                                     source_prediction, response_weights, center)
                 if len(proposals):
                     novel = cdist(proposals, pool, metric="chebyshev").min(axis=1) > 1e-7
                     pool = np.vstack((pool, proposals[novel]))
@@ -277,8 +310,15 @@ class AnchorSearch:
             delta = t0 + (t1 - t0) * response_weights
             distances = np.max(np.abs(steps), axis=1)
             projected = center + delta if longer is None else long_prediction(delta, longer, self.penalty, distances)
-            pick = self.pick(projected, center[0] if longer is None else longer[0])
+            if calibrated:
+                short_slack = center[1:] + delta[:, 1:] - self.short_requirement(center)
+                short_slack[np.abs(short_slack) < 1e-10] = 0.
+                pick = int(closest_rank(np.c_[self.guarded(projected), short_slack])[0])
+            else:
+                pick = self.pick(projected, center[0] if longer is None else longer[0])
             estimate = float(projected[pick, 1:].min())
+            if calibrated:
+                self.direction_pending = (center[0], delta[pick, 0])
             if use_source:
                 pending = (center, (t0[pick], t1[pick]), np.maximum(np.std(dy, axis=0), .02))
         self.pending = pending
@@ -287,7 +327,11 @@ class AnchorSearch:
                                    distance=float(np.max(np.abs(pool[pick] - a))),
                                    predicted_worst_slack=estimate, weights=weights.tolist()))
         if self.linear_directions:
-            self.decisions[-1].update(direction_candidates=len(pool) - bank_size, direction_selected=pick >= bank_size)
+            self.decisions[-1].update(direction_candidates=len(pool) - bank_size,
+                                      direction_selected=int(pick) >= bank_size)
+        if self.calibrated_directions:
+            self.decisions[-1].update(direction_l1_budget=total_radius,
+                                      step_l1=float(np.abs(pool[pick] - a).sum()))
         if self.stress_slots:
             self.decisions[-1]["center_recovery"] = self.recovery
             if len(measured) >= 3:
@@ -295,6 +339,17 @@ class AnchorSearch:
                 self.decisions[-1]["predicted_stress_center_margin"] = float(
                     MIN_MARGIN * (1 + min(projected[pick, columns])))
         return pool[pick]
+
+    def observe_direction(self, actual, decision, short_pass):
+        anchor_energy, predicted = self.direction_pending
+        ratio = (actual[0] - anchor_energy) / predicted if actual is not None and predicted < -1e-8 else None
+        if not short_pass or ratio is None or ratio < .25:
+            self.direction_radius = max(MIN_RADIUS, .5 * decision["direction_l1_budget"])
+        elif ratio >= .75 and decision["step_l1"] >= .8 * decision["direction_l1_budget"]:
+            self.direction_radius = min(MAX_RADIUS, 1.25 * decision["direction_l1_budget"])
+        decision["direction_energy_ratio"] = ratio
+        decision["direction_radius_after_short"] = self.direction_radius
+        self.direction_pending = None
 
     def observe_short(self, trace):
         row = trace[-1]
@@ -307,6 +362,8 @@ class AnchorSearch:
             self.mixer.observe(actual - center, guesses, center, scale)
         decision["short_pass"] = row["measurement"]["feasible"]
         decision["observed_worst_slack"] = None if actual is None else float(actual[1:].min())
+        if self.direction_pending is not None:
+            self.observe_direction(actual, decision, decision["short_pass"])
         self.pending = None
         self.recovery = self.stress_failed(actual)
         self.retry = [anchor + .5 * (point - anchor)] if not row["measurement"]["feasible"] and not self.recovery else []

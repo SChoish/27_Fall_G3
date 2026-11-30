@@ -81,3 +81,20 @@ python -m experiments.run_pdk_delta_transfer --domain gf180_split --gf-model "$m
   --early-center --linear-directions --stress-development-seed 49131 --holdout-seed 49136 \
   --seeds 121 122 123 124 125 --workers 12 --output campaigns/serdes_gf_constrained_directions
 ```
+## 짧은 실측으로 보정하는 사이징 탐색
+
+이 후속 실험은 동일한 GF180 3레인 SerDes, 제한된 RX 보정 범위, 정상·누화 스트레스 조건을 사용합니다. 타깃 전용과 SKY130 전이 모두 초기 8개 TX, 짧은 검증 4패킷, 긴 검증 8패킷, 68/96회 체크포인트를 공유합니다.
+
+`--calibrated-directions`는 확인된 긴 검증 기준점 주변에서 정규화한 사이징 변화량의 절댓값 합을 제한합니다. 이 한도는 기존 후보군과 선형계획 후보 모두에 적용됩니다. 후보 선택에는 짧은 패킷과 긴 패킷의 제약 여유를 각각 사용합니다. 각 짧은 실측 후 제약 미달 또는 예측한 에너지 절감의 25% 미만이면 총 변화량 한도를 절반으로 줄입니다. 한도를 거의 다 썼고 제약을 충족했으며 예측 절감의 75% 이상을 달성한 경우에는 한도를 25% 늘립니다. 중앙 레인 마진 복구는 기존 규칙을 사용합니다.
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m experiments.run_pdk_delta_transfer \
+  --domain gf180_split --gf-model /path/to/gf180_tt.spice \
+  --models /path/to/serdes_center_source_job/models \
+  --methods target_only contrast --rx-policy quadratic_bounded \
+  --early-center --calibrated-directions --stress-development-seed 49131 \
+  --seeds 121 --holdout-seed 49136 --device cpu --workers 12 \
+  --output runs/calibrated_directions_121
+```
+
+캘리브레이션의 개발 효과는 기존 `--linear-directions`와 같은 초기점에서 비교합니다. 최종 전이 효과는 보정 규칙까지 같은 전이/타깃 전용 쌍으로 비교합니다. 68회 전이 설계가 모든 독립 채널을 통과하고 같은 seed의 96회 타깃 전용 설계 이하의 에너지를 썼는지 기록합니다. 각 체크포인트의 설계는 독립 패킷을 평가하기 전에 고정합니다.

@@ -71,6 +71,29 @@ class AnchorSearchTests(TestCase):
         points = search.direction_candidates(anchor, history, gradients, long_center, source, weights)
         np.testing.assert_allclose(points, [[0., .9], [0., .95]], atol=1e-10)
 
+    def test_calibrated_direction_respects_joint_width_budget_and_short_packet(self):
+        search = AnchorSearch(70, stress_slots=(2, 3), linear_directions=True, calibrated_directions=True)
+        anchor = np.array([.5, .5])
+        gradients = np.zeros((2, 13))
+        gradients[:, 0] = [2., 1.]
+        gradients[0, 9] = 1.
+        short = np.ones(13)
+        short[9] = .29  # Only .04 slack left after the .25 reserve.
+        points = search.direction_candidates(anchor, anchor[None, :], gradients, np.ones(25), None,
+                                             np.zeros(13), short)
+        np.testing.assert_allclose(points - anchor, [[-.04, -.06], [-.02, -.03]], atol=1e-10)
+
+    def test_calibrated_direction_shrinks_on_short_failure_with_correct_energy(self):
+        search = AnchorSearch(70, linear_directions=True, calibrated_directions=True)
+        search.direction_pending = (1., -.1)
+        decision = dict(step_l1=.1, direction_l1_budget=.1)
+        search.observe_direction(np.array([.9]), decision, False)
+        self.assertEqual(search.direction_radius, .05)
+        self.assertAlmostEqual(decision["direction_energy_ratio"], 1.)
+        search.direction_pending = (1., -.1)
+        search.observe_direction(np.array([.9]), dict(step_l1=.05, direction_l1_budget=.05), True)
+        self.assertEqual(search.direction_radius, .0625)
+
     def test_failed_long_packet_cannot_replace_anchor(self):
         a, b = [.5] * 6, [.55] * 6
         first = dict(energy=.2, feasible=True, labels=[0., 0.], packets=[
