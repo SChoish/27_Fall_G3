@@ -112,6 +112,18 @@ class AnchorSearchTests(TestCase):
         self.assertTrue(search.decisions[-1]["backtracked"])
         self.assertIsNone(search.backtrack_move)
 
+    def test_source_guard_only_lowers_stress_center_predictions(self):
+        search = AnchorSearch(70, stress_slots=(2, 3))
+        target = np.zeros((2, 13))
+        adapted = np.ones_like(target)
+        adapted[0, 9] = -.6
+        weights = np.r_[.5, np.zeros(12)]
+        guarded = search.combine_changes(target, adapted, weights, guard=True)
+        self.assertEqual(guarded[0, 9], -.6)
+        self.assertEqual(guarded[1, 9], 0.)
+        np.testing.assert_allclose(guarded[:, 0], .5)
+        np.testing.assert_allclose(guarded[:, [1, 2, 3, 10, 11]], 0.)
+
     def test_failed_long_packet_cannot_replace_anchor(self):
         a, b = [.5] * 6, [.55] * 6
         first = dict(energy=.2, feasible=True, labels=[0., 0.], packets=[

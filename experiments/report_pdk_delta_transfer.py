@@ -23,6 +23,7 @@ def verify(folder, protocol, lock, data, domain):
     proactive = protocol.get("center_transfer") == "proactive"
     generator = protocol.get("candidate_generation")
     directions = generator in LINEAR_GENERATORS
+    source_guard = protocol.get("source_margin_guard") == "target_and_source_residual_minimum"
     stress_slots = set(protocol["holdout"].get("stress_slots", []))
     if stress_slots and stress_slots != set(STRESS_HOLDOUT):
         raise ValueError("Different held-out stress allocation")
@@ -80,6 +81,8 @@ def verify(folder, protocol, lock, data, domain):
                 b, c = (trace[i]["point"] for i in (step - 1, step))
                 if not visit["center_recovery"] or max(abs(z - (x + y) / 2) for x, y, z in zip(a, b, c)) > 1e-12:
                     raise ValueError("Backtrack did not measure a half step in center-lane recovery")
+            if source_guard and visit["source_margin_guarded"] and (arm == TARGET or visit["center_recovery"]):
+                raise ValueError("Source guard influenced a target-only or center-recovery proposal")
             weights[arm].append(visit["weights"])
         timing[arm].append(run["timing"])
     episodes = data["measurements"]
@@ -327,6 +330,8 @@ def report(folder, models, output, gf):
         lines[2] += " 선형 후보는 짧은 패킷과 긴 패킷의 마진을 따로 제한하고, 짧은 SPICE 실측에 맞춰 총 변화량을 조정했다."
     if protocol.get("candidate_generation") == "backtracking_linear_directions":
         lines[2] += " 에너지 감소와 중앙 마진 미달이 함께 관측되면 같은 기준점에서 절반의 이동을 다음 탐색에서 확인했다."
+    if protocol.get("source_margin_guard") == "target_and_source_residual_minimum":
+        lines[2] += " 전이 탐색의 스트레스 중앙 마진에는 타깃 회귀와 소스 보정 회귀 중 낮은 값을 사용했다."
     n = len(protocol["seeds"])
     for method, r in data["methods"].items():
         v = r["median_initial_energy_reduction"]

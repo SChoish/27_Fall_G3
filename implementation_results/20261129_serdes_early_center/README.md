@@ -89,6 +89,8 @@ python -m experiments.run_pdk_delta_transfer --domain gf180_split --gf-model "$m
 
 `--backtrack-directions`는 같은 보정에 절반 이동 확인을 추가합니다. 짧은 실측에서 에너지 감소와 중앙 레인 마진 미달이 동시에 관측되면, 같은 기준점이 유지되는 경우에만 다음 탐색 슬롯에서 해당 이동의 절반을 한 번 측정합니다. 확인에는 기존 탐색 슬롯을 사용합니다.
 
+`--backtrack-directions --guard-source-margin`을 함께 주면 전이 탐색에서 타깃 회귀와 소스 보정 회귀가 추정한 스트레스 중앙 마진 중 낮은 값을 후보 평가에 사용합니다. 같은 예산의 무전이 대조군을 함께 실행합니다. 기존 GF180 탐색 경로에서 확인한 예측 비교는 [결과](../20261130_serdes_direction_backtracking/RESULTS_KO.md)에 있습니다.
+
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m experiments.run_pdk_delta_transfer \
   --domain gf180_split --gf-model /path/to/gf180_tt.spice \

@@ -76,7 +76,7 @@ class PDKMeter(Development):
 
 
 def run_trial(folder, domain, seed, arm, meter, source, cost, *, proactive_center=False, linear_directions=False,
-              calibrated_directions=False, backtrack_directions=False):
+              calibrated_directions=False, backtrack_directions=False, guard_source_margin=False):
     path = folder / f"{seed}-{arm}.json"
     if path.exists():
         return read(path)
@@ -84,7 +84,8 @@ def run_trial(folder, domain, seed, arm, meter, source, cost, *, proactive_cente
     proposal_time = selection_time = 0.
     optimizer = AnchorSearch(seed, source, stress_slots=meter.stress_slots,
                              proactive_center=proactive_center, linear_directions=linear_directions,
-                             calibrated_directions=calibrated_directions, backtrack_directions=backtrack_directions)
+                             calibrated_directions=calibrated_directions, backtrack_directions=backtrack_directions,
+                             guard_source_margin=guard_source_margin)
     starts = initial(domain, seed)
     trace, checks = [], []
     for step in range(1, 19):
@@ -202,6 +203,8 @@ def run(args):
     directions = args.linear_directions or calibrated
     if directions and not args.early_center:
         raise ValueError("Matched linear directions require --early-center")
+    if args.guard_source_margin and not args.backtrack_directions:
+        raise ValueError("The source margin guard requires --backtrack-directions")
     layout = development_layout(root, indices, args.stress_development_seed)
     test_cases = [frames[-1] for frames in development_frames(domain, layout)["search"]]
     models, cost, provenance = load_models(args.models, domain, test_cases, args.methods, args.device,
@@ -234,6 +237,8 @@ def run(args):
         protocol["candidate_generation"] = "calibrated_linear_directions"
     elif directions:
         protocol["candidate_generation"] = "constrained_linear_directions"
+    if args.guard_source_margin:
+        protocol["source_margin_guard"] = "target_and_source_residual_minimum"
     freeze(args.output / "protocol.json", protocol)
     work = [(seed, arm) for seed in args.seeds for arm in args.methods]
     with ThreadPoolExecutor(max_workers=args.workers) as spice:
@@ -245,7 +250,8 @@ def run(args):
                 lambda item: run_trial(args.output / "runs", domain, *item, meter, models.get(item[1]),
                                        cost if item[1] != TARGET else 0, proactive_center=args.early_center,
                                        linear_directions=directions, calibrated_directions=calibrated,
-                                       backtrack_directions=args.backtrack_directions), work))
+                                       backtrack_directions=args.backtrack_directions,
+                                       guard_source_margin=args.guard_source_margin), work))
 
     locks = {"designs": {}, "runs": [], "initial": []}
     for r in runs:
@@ -306,6 +312,8 @@ if __name__ == "__main__":
                            help="Calibrate the total length of constrained steps against short target measurements")
     direction.add_argument("--backtrack-directions", action="store_true",
                            help="Add one measured half-step after an energy-saving step fails the stress margin")
+    parser.add_argument("--guard-source-margin", action="store_true",
+                        help="Use the lower stress-center prediction from the target and source-residual fits")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--development-only", action="store_true")

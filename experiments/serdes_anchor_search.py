@@ -132,7 +132,7 @@ class ChangeMixer:
 
 class AnchorSearch:
     def __init__(self, seed, source=None, *, stress_slots=(), proactive_center=False, linear_directions=False,
-                 calibrated_directions=False, backtrack_directions=False):
+                 calibrated_directions=False, backtrack_directions=False, guard_source_margin=False):
         self.seed, self.source = seed, source
         self.radius = INIT_RADIUS
         self.stress_slots = tuple(stress_slots)
@@ -140,6 +140,7 @@ class AnchorSearch:
         self.linear_directions = linear_directions
         self.calibrated_directions = calibrated_directions
         self.backtrack_directions = backtrack_directions
+        self.guard_source_margin = guard_source_margin
         self.direction_radius = INIT_RADIUS
         self.direction_pending = None
         self.backtrack_move = None
@@ -206,6 +207,13 @@ class AnchorSearch:
         pool = np.flatnonzero(eligible) if eligible.any() else np.arange(len(projected))
         order = np.lexsort((projected[pool, 0], -center_slack[pool]))
         return int(pool[order[0]])
+
+    def combine_changes(self, target, adapted, weights, *, guard=False):
+        delta = target + (adapted - target) * weights
+        if guard:
+            cols = self.stress_columns(delta.shape[1])
+            delta[:, cols] = np.minimum(target[:, cols], adapted[:, cols])
+        return delta
 
     @staticmethod
     def best_long(checks):
@@ -282,6 +290,7 @@ class AnchorSearch:
         bank_size = len(pool)
         use_source = self.source is not None and (
             not self.stress_slots or self.recovery != self.proactive_center)
+        guard = self.guard_source_margin and use_source and len(measured) >= 3
         if len(measured) < 3:
             pick = 0
             estimate = None
@@ -317,7 +326,7 @@ class AnchorSearch:
             steps = pool - a
             t0 = steps @ target_fit
             t1 = t0 if source_prediction is None else source_prediction(pool) + steps @ residual_fit
-            delta = t0 + (t1 - t0) * response_weights
+            delta = self.combine_changes(t0, t1, response_weights, guard=guard)
             distances = np.max(np.abs(steps), axis=1)
             projected = center + delta if longer is None else long_prediction(delta, longer, self.penalty, distances)
             if backtrack is not None:
@@ -346,6 +355,8 @@ class AnchorSearch:
                                       step_l1=float(np.abs(pool[pick] - a).sum()))
         if self.backtrack_directions:
             self.decisions[-1]["backtracked"] = backtrack is not None
+        if self.guard_source_margin:
+            self.decisions[-1]["source_margin_guarded"] = guard
         if self.stress_slots:
             self.decisions[-1]["center_recovery"] = self.recovery
             if len(measured) >= 3:
