@@ -1,0 +1,245 @@
+{
+  "protocol": {
+    "domain": "gf180_split",
+    "sizing": [
+      "pre1_n_um",
+      "pre2_n_um",
+      "output_n_um",
+      "pn_ratio",
+      "enable_width_ratio",
+      "series_resistance_ohm",
+      "pre2_pullup_n_um"
+    ],
+    "low": [
+      0.5,
+      1.5,
+      0.5,
+      1.4,
+      1.0,
+      1.0,
+      0.75
+    ],
+    "high": [
+      3.0,
+      12.0,
+      4.5,
+      2.8,
+      3.5,
+      80.0,
+      10.0
+    ],
+    "model_sha256": "87e7e5f6547c975f3280600cf35953769b7daecabbd0a1b3feff48baa5b61514",
+    "methods": [
+      "target_only",
+      "contrast"
+    ],
+    "seeds": [
+      121
+    ],
+    "development": {
+      "root": 49101,
+      "indices": [
+        12,
+        11,
+        14,
+        9
+      ],
+      "layout": [
+        [
+          49101,
+          12,
+          false
+        ],
+        [
+          49101,
+          9,
+          false
+        ],
+        [
+          49131,
+          0,
+          true
+        ],
+        [
+          49131,
+          1,
+          true
+        ]
+      ]
+    },
+    "holdout": {
+      "root": 49136,
+      "channels": 16,
+      "bits": 512,
+      "packets_per_channel": 4,
+      "stress_slots": [
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ]
+    },
+    "source": {
+      "domains": [
+        "sky130_base",
+        "sky130_deeper"
+      ],
+      "weights": {
+        "contrast": "fa313700863b670fe45ae5dd97e276ce2643f4bb875466ce84935fc5db0e6a49"
+      },
+      "protocol": "f8833cbc947306c853d94e92271f8f367204923d87edffd1969acc212edcf7c0",
+      "response_margin": "center_lane",
+      "response_root": 49133
+    },
+    "source_measurements": 576,
+    "rx_policy": "quadratic_bounded",
+    "code": {
+      "experiments/run_pdk_delta_transfer.py": "41a377bae7aa6fe12f7b6bef551b69e2f82e9d186de8acfcb29c0290fd0a1b77",
+      "experiments/serdes_anchor_search.py": "7e84e6ab890d0d82fe25262cc0409efcf73a2ebfc8971b1a5f2e55ffb14680ee",
+      "experiments/tx_pdk_three_lane.py": "234bc9cdd2949f1d4b4e2ed1bb8f042bb3773fe7f32d252411b4182d048b9267",
+      "experiments/collect_tx_deltas.py": "708c2246098086509b322f2bd620f5e68e413e392301a500f169993f99d9f03b",
+      "experiments/train_tx_deltas.py": "fd37a82cb59be62295b98f1f526ed2e10f7c3cda9a326929883b71b37eb08754",
+      "experiments/tx_delta_graph.py": "2529a9f43c29e19f21596d661a0dc3164dbf29ff33ad6fb64850b935aa68ec1c",
+      "experiments/run_serdes_seven.py": "4855d54c2fe270d72f4ef2910b4ebb6c651a6e866870d1f687849b52c3f8f00e",
+      "experiments/serdes_phase_measure.py": "657fb673772f524fe882e513335e637fd1f191d3ac47ac2507a525e7b5569906",
+      "experiments/analyze_phase_feedback.py": "06125ca09144cc3b3315a2657cc0d323759a975303adc97decec08743912e6e0",
+      "experiments/run_phase_feedback.py": "75f808332df2a8deece8e599f2c7a071a825475c8ab885c1f1c09ca9e87c765f",
+      "experiments/serdes_budget_checkpoints.py": "8f33bed472b96736b30f62494c525ca83531d3105b489f19fcdfef811d28e675"
+    },
+    "simulator_sha256": "5854f6506e3e54e0553b687401a5d82aec82229c2c28a93b7eb37b6e079dda84",
+    "center_transfer": "proactive",
+    "budget_checkpoints": [
+      68,
+      96
+    ],
+    "candidate_generation": "constrained_linear_directions"
+  },
+  "budget_checkpoints": {
+    "aggregate": [
+      {
+        "budget": 68,
+        "method": "contrast",
+        "seeds": 1,
+        "qualified": 0,
+        "passed": 15,
+        "tx_pj_bit": null,
+        "initial_reference_pairs": 0,
+        "median_reduction": null,
+        "energy_no_higher_than_control96": 0,
+        "common_qualified_with_control96": 0
+      },
+      {
+        "budget": 68,
+        "method": "target_only",
+        "seeds": 1,
+        "qualified": 1,
+        "passed": 16,
+        "tx_pj_bit": 1.9932275649594466,
+        "initial_reference_pairs": 1,
+        "median_reduction": 0.11326113293184381,
+        "energy_no_higher_than_control96": 0,
+        "common_qualified_with_control96": 1
+      },
+      {
+        "budget": 96,
+        "method": "contrast",
+        "seeds": 1,
+        "qualified": 1,
+        "passed": 16,
+        "tx_pj_bit": 2.008024003183381,
+        "initial_reference_pairs": 1,
+        "median_reduction": 0.10667855445561136,
+        "energy_no_higher_than_control96": 0,
+        "common_qualified_with_control96": 1
+      },
+      {
+        "budget": 96,
+        "method": "target_only",
+        "seeds": 1,
+        "qualified": 1,
+        "passed": 16,
+        "tx_pj_bit": 1.979396935831726,
+        "initial_reference_pairs": 1,
+        "median_reduction": 0.11941404623645402,
+        "energy_no_higher_than_control96": 1,
+        "common_qualified_with_control96": 1
+      }
+    ],
+    "per_seed": [
+      {
+        "seed": 121,
+        "arm": "target_only",
+        "budget": 68,
+        "design": "2af8e90ced1f565db5ecc7ed7b298011f108a9558ef4f245bfc79a5a5d1b689e",
+        "chosen_after_search": 13,
+        "development_pass": true,
+        "channel_pass": 16,
+        "tx_pj_bit": 1.9932275649594466,
+        "qualified": true
+      },
+      {
+        "seed": 121,
+        "arm": "target_only",
+        "budget": 96,
+        "design": "c18861b4aa08f4d203ada6a342ce56a2ac62012fa63fe6bd22417ebc2e6c73a4",
+        "chosen_after_search": 18,
+        "development_pass": true,
+        "channel_pass": 16,
+        "tx_pj_bit": 1.979396935831726,
+        "qualified": true
+      },
+      {
+        "seed": 121,
+        "arm": "contrast",
+        "budget": 68,
+        "design": "c0b87b4fe5a273c7a3274486fcd16c13e59290dffc07d9fcdec3a65b4dcf55d8",
+        "chosen_after_search": 13,
+        "development_pass": true,
+        "channel_pass": 15,
+        "tx_pj_bit": 2.1977371111754094,
+        "qualified": false
+      },
+      {
+        "seed": 121,
+        "arm": "contrast",
+        "budget": 96,
+        "design": "88dc2f9014cf4023dc21a84fc534a27f19384c7630b249119255fa260a116fd2",
+        "chosen_after_search": 18,
+        "development_pass": true,
+        "channel_pass": 16,
+        "tx_pj_bit": 2.008024003183381,
+        "qualified": true
+      }
+    ],
+    "paired68": [
+      {
+        "seed": 121,
+        "control68_reaches_control96": false,
+        "transfer68_reaches_control96": false,
+        "transfer_minus_control68": null
+      }
+    ]
+  },
+  "independent_channel_count": 80,
+  "primary_failure": {
+    "arm": "contrast",
+    "budget": 68,
+    "channel": 7,
+    "packet_seed": 160418358,
+    "reason": "Incomplete sampling window"
+  },
+  "gear2_sensitivity": {
+    "remeasured_packets": 1,
+    "channel": 7,
+    "passes": 4,
+    "margin": 0.330548471944184,
+    "rejected_primary_channel_energy_replay": 1.8602545549343332,
+    "alternative_16_channel_tx_pj_bit": 2.176644451410342
+  },
+  "physical_target_measurements": 152,
+  "logical_target_measurements": 192
+}
